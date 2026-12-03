@@ -1,6 +1,6 @@
 # <img src="docs/images/app-icon.png" width="40" height="40" alt="" align="absmiddle"> Localhost Manager
 
-Localhost Manager is a native macOS app for discovering and managing local development services. See what's using a port, open a service in your browser, or jump to its working directory in Finder.
+Localhost Manager is a native macOS app for managing local development services and DDEV projects. See what's using a port, start or stop a project, open its website, or jump to its folder in Finder.
 
 ![Localhost Manager showing local Node.js, Python, and Docker services grouped by project](docs/images/localhost-manager.png)
 
@@ -22,11 +22,21 @@ Localhost Manager requires macOS 14 Sonoma or later and runs on Apple Silicon an
 - Click a local working directory to open it in Finder. Docker working directories can open in Finder when a bind mount maps them to a local folder.
 - Add a working directory and **Start command** in **Edit** to let the app start and restart a native service. Jobs run under your macOS account and keep running when you quit the app. **Logs** shows captured output for managed jobs or a log file you specify for an external process.
 - Run Docker locally to see containers, published ports, and logs. You can start, stop, or restart containers independently. The app connects to a local Docker daemon via a Unix socket.
-- Click the sun or moon next to **Add Project** to change the appearance. The app remembers your choice.
+- Click the sun or moon in the title bar next to **Show DDEV instances** to switch between light and dark mode. The choice applies to both views and is remembered when you reopen the app.
+
+### DDEV projects
+
+Turn on **Show DDEV instances** and click a project. Its details appear beside the list. Click the project folder to open it in Finder, a web address to open it in your browser, or an editor button to open the project in VS Code or PhpStorm. The filter matches the project name, type, status and folder.
+
+![DDEV project list and details with the project folder, website and editor buttons. The title bar contains the DDEV switch and appearance button.](docs/images/ddev-projects.png)
+
+Use the project buttons and **Project Actions** to start, stop, restart or delete the selected project. The detail pane also provides Mailpit, XHGui, logs, a web-container shell, Xdebug, database snapshots and add-on updates when available. Deleting a project requires confirmation and defaults to taking a database snapshot. Skipping it is a separate choice.
+
+**Configure Folder…** opens a form for creating or updating a DDEV project. **Global Actions** applies to all DDEV projects, including those hidden by the filter. The app runs commands through your installed tools and refreshes the project status afterwards. DDEV is optional for Local Services.
 
 ## Build from source
 
-Install Xcode or the Xcode Command Line Tools. From the repository root, run:
+Install Xcode or the Xcode Command Line Tools with Swift 6.0 or later. From the repository root, run:
 
 ```sh
 swift test
@@ -38,7 +48,7 @@ See the [release guide](docs/releasing.md) to build and verify the GitHub releas
 
 ## Privacy
 
-The app keeps its service catalog and managed logs on your Mac under `~/Library/Application Support/Lokalhost Manager/`. It does not send telemetry. Docker inventory and actions use a local Unix socket. The app opens browser or Finder destinations when you choose them.
+Localhost Manager keeps its service catalog and managed logs on your Mac under `~/Library/Application Support/Lokalhost Manager/`. Its Local Services view discovers and controls Docker containers through a local Unix socket. Localhost Manager does not collect telemetry. In DDEV mode, the installed DDEV CLI uses its own Docker connection and honors your DDEV analytics preference. Browser and Finder destinations open when you choose them.
 
 Saved commands and service logs can contain credentials or other private data. Review them before sharing.
 

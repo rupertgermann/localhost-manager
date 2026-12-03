@@ -2,11 +2,49 @@ import AppKit
 import SwiftUI
 
 struct Dashboard: View {
+    @State private var showDDEV = false
+    @StateObject private var ddev = DDEVStore()
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("darkMode") private var darkMode: Bool?
+
+    var body: some View {
+        let isDark = darkMode ?? (colorScheme == .dark)
+        let appearanceAction = isDark ? "Switch to Light Mode" : "Switch to Dark Mode"
+        ZStack {
+            LocalServicesDashboard()
+                .opacity(showDDEV ? 0 : 1)
+                .disabled(showDDEV)
+                .accessibilityHidden(showDDEV)
+            if showDDEV {
+                DDEVView(store: ddev)
+            }
+        }
+        .toolbar {
+            HStack {
+                Text("Show DDEV instances")
+                    .accessibilityHidden(true)
+                Toggle("Show DDEV instances", isOn: $showDDEV)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel("Show DDEV instances")
+            }
+            Button {
+                darkMode = !isDark
+            } label: {
+                Label(appearanceAction, systemImage: isDark ? "sun.max" : "moon")
+                    .labelStyle(.iconOnly)
+            }
+            .accessibilityLabel(appearanceAction)
+            .help(appearanceAction)
+        }
+        .preferredColorScheme(darkMode.map { $0 ? .dark : .light })
+    }
+}
+
+private struct LocalServicesDashboard: View {
     private static let refreshInterval: Duration = .seconds(60)
 
     @EnvironmentObject var store: AppStore
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("darkMode") private var darkMode: Bool?
     @StateObject private var docker = DockerStore()
     @State private var showStopped = false
     @State private var filter = ""
@@ -18,8 +56,6 @@ struct Dashboard: View {
     @State private var dockerLogs: DockerContainer?
 
     var body: some View {
-        let isDark = darkMode ?? (colorScheme == .dark)
-        let appearanceAction = isDark ? "Switch to Light Mode" : "Switch to Dark Mode"
         let projects = store.localProjects
         let projectIDs = Set(projects.map(\.id))
         let listeners = docker.inventory.nativeListeners(store.inventory.listeners)
@@ -60,14 +96,6 @@ struct Dashboard: View {
                 .accessibilityLabel("Settings")
                 .help("Settings")
                 .keyboardShortcut(",", modifiers: .command)
-                Button {
-                    darkMode = !isDark
-                } label: {
-                    Label(appearanceAction, systemImage: isDark ? "sun.max" : "moon")
-                        .labelStyle(.iconOnly)
-                }
-                .accessibilityLabel(appearanceAction)
-                .help(appearanceAction)
                 Button { creatingProject = true } label: { Label("Add Project", systemImage: "folder.badge.plus") }
                     .disabled(!store.ready)
             }.padding(20)
@@ -127,7 +155,6 @@ struct Dashboard: View {
             }
         }
         .frame(minWidth: 780, minHeight: 440)
-        .preferredColorScheme(darkMode.map { $0 ? .dark : .light })
         .sheet(isPresented: $showingSettings) {
             HiddenServicesSettings(rows: detectedRows, containers: docker.inventory.rows(
                 socket: docker.cli.socket, catalog: store.catalog, showStopped: true
