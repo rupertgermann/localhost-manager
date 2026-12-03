@@ -102,7 +102,6 @@ final class DDEVTerminalView: LocalProcessTerminalView, @unchecked Sendable {
 
     override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         let callback = onExit
-        if heldUntilExit != nil { kill(-source.shellPid, SIGKILL) }
         onExit = nil
         callback?(exitCode)
         heldUntilExit = nil
@@ -112,19 +111,28 @@ final class DDEVTerminalView: LocalProcessTerminalView, @unchecked Sendable {
     @objc func stop() {
         guard heldUntilExit == nil, onExit != nil, process.shellPid > 0 else { return }
         heldUntilExit = self
-        signalSession(SIGTERM)
-        // SwiftTerm's terminate() cancels its waitpid monitor. Keep the view and monitor alive through exit.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
-            if onExit != nil { signalSession(SIGKILL) }
-        }
-    }
-
-    private func signalSession(_ signal: Int32) {
         let pid = process.shellPid
-        let foreground = tcgetpgrp(process.childfd)
-        if foreground > 0, foreground != pid, getsid(foreground) == pid { kill(-foreground, signal) }
-        if getpgid(pid) == pid { kill(-pid, signal) }
-        else { kill(pid, signal) }
+        let fd = process.childfd
+        func signalJobs(_ signal: Int32) {
+            // SwiftTerm reaps this child on the main queue, so its PID stays reserved throughout stop().
+            let bytes = proc_listpids(UInt32(PROC_RUID_ONLY), getuid(), nil, 0)
+            var members = [pid_t](repeating: 0, count: max(1, Int(bytes) / MemoryLayout<pid_t>.stride))
+            let used = members.withUnsafeMutableBytes { proc_listpids(UInt32(PROC_RUID_ONLY), getuid(), $0.baseAddress, Int32($0.count)) }
+            var groups: Set<pid_t> = []
+            for member in members.prefix(max(0, Int(used)) / MemoryLayout<pid_t>.stride) {
+                let group = getpgid(member)
+                if group > 0, !groups.contains(group), getsid(member) == pid {
+                    kill(-group, signal)
+                    groups.insert(group)
+                }
+            }
+            if !groups.contains(pid), kill(-pid, signal) != 0 { kill(pid, signal) }
+        }
+        signalJobs(SIGTERM)
+        // AppKit's quit notification is the last chance to signal. A closed PTY ends the grace period early.
+        var terminal = pollfd(fd: fd, events: 0, revents: 0)
+        _ = poll(&terminal, 1, 300)
+        signalJobs(SIGKILL)
     }
 
     override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {

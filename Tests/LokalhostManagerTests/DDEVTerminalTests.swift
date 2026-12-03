@@ -65,6 +65,45 @@ final class DDEVTerminalTests: XCTestCase {
     }
 
     @MainActor
+    func testQuitHandlerStopsForegroundJobBeforeTheNextMainQueueTurn() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = DDEVTerminalSession()
+        defer { session.stop() }
+        // The dashboard exits on TERM. Its foreground job ignores both TERM and the terminal hangup.
+        let fixture = """
+            use POSIX qw(setpgid tcsetpgrp tcgetpgrp);
+            my $child = fork() // die "fork: $!";
+            if ($child == 0) {
+                setpgid(0, 0);
+                $SIG{TERM} = $SIG{HUP} = 'IGNORE';
+                until (tcgetpgrp(0) == $$) { select undef, undef, undef, 0.01 }
+                open(my $ready, '>', 'ready') or die $!;
+                print {$ready} $$;
+                close($ready);
+                sleep 15;
+                exit 0;
+            }
+            setpgid($child, $child);
+            tcsetpgrp(0, $child);
+            waitpid($child, 0);
+            """
+        session.start(executable: "/usr/bin/perl", directory: folder, arguments: ["-e", fixture])
+        let file = folder.appendingPathComponent("ready")
+        try await waitUntil { (try? String(contentsOf: file)).flatMap(Int32.init) != nil }
+        let child = try XCTUnwrap(Int32(String(contentsOf: file)))
+        session.stop()
+        // No more main-queue callbacks are guaranteed during app termination.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while kill(child, 0) == 0 && ContinuousClock.now < deadline { usleep(10_000) }
+        XCTAssertEqual(kill(child, 0), -1)
+        XCTAssertEqual(errno, ESRCH)
+        try await waitUntil { !session.isRunning }
+    }
+
+    @MainActor
     private func waitUntil(_ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(6)
         while !condition() {

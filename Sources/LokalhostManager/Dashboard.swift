@@ -16,8 +16,14 @@ struct Dashboard: View {
             }
         }
         .toolbar {
-            Toggle("Show DDEV instances", isOn: $showDDEV)
-                .toggleStyle(.switch)
+            HStack {
+                Text("Show DDEV instances")
+                    .accessibilityHidden(true)
+                Toggle("Show DDEV instances", isOn: $showDDEV)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel("Show DDEV instances")
+            }
         }
     }
 }

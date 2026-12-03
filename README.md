@@ -28,6 +28,8 @@ Localhost Manager requires macOS 14 Sonoma or later and runs on Apple Silicon an
 
 Turn on **Show DDEV instances** to open the interactive dashboard from your installed DDEV CLI. Use ↑ and ↓ to select a project, Return to inspect it, and `?` to see the actions for the current view. Press `/` to filter, `r` to refresh, and Esc to go back. Switching to Local Services keeps your DDEV session open.
 
+Press `D` to review the confirmation before deleting the selected project and its database. By default, `y` takes a database snapshot before deleting, and uppercase `O` deletes without a snapshot. If you have set `omit_snapshot_on_delete: true` in DDEV, the prompt tells you that DDEV will skip the snapshot and still requires `y` to confirm deletion.
+
 Choose **Configure Folder…** to run interactive `ddev config` in a project folder. The dashboard’s own `C` shortcut runs in the dashboard folder shown above the terminal. Press `q` to quit the dashboard and read the remaining terminal output. **Reopen Dashboard** starts a new session. DDEV is optional for Local Services. [DDEV dashboard reference](https://github.com/ddev/ddev/blob/v1.25.6/docs/content/users/usage/cli.md#interactive-dashboard)
 
 ## Build from source
