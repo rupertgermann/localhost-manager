@@ -2,6 +2,27 @@ import AppKit
 import SwiftUI
 
 struct Dashboard: View {
+    @State private var showDDEV = false
+    @StateObject private var ddev = DDEVTerminalSession()
+
+    var body: some View {
+        ZStack {
+            LocalServicesDashboard()
+                .opacity(showDDEV ? 0 : 1)
+                .disabled(showDDEV)
+                .accessibilityHidden(showDDEV)
+            if showDDEV {
+                DDEVView(session: ddev)
+            }
+        }
+        .toolbar {
+            Toggle("Show DDEV instances", isOn: $showDDEV)
+                .toggleStyle(.switch)
+        }
+    }
+}
+
+private struct LocalServicesDashboard: View {
     private static let refreshInterval: Duration = .seconds(60)
 
     @EnvironmentObject var store: AppStore

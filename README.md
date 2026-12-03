@@ -24,9 +24,15 @@ Localhost Manager requires macOS 14 Sonoma or later and runs on Apple Silicon an
 - Run Docker locally to see containers, published ports, and logs. You can start, stop, or restart containers independently. The app connects to a local Docker daemon via a Unix socket.
 - Click the sun or moon next to **Add Project** to change the appearance. The app remembers your choice.
 
+### DDEV projects
+
+Turn on **Show DDEV instances** to open the interactive dashboard from your installed DDEV CLI. Use ↑ and ↓ to select a project, Return to inspect it, and `?` to see the actions for the current view. Press `/` to filter, `r` to refresh, and Esc to go back. Switching to Local Services keeps your DDEV session open.
+
+Choose **Configure Folder…** to run interactive `ddev config` in a project folder. The dashboard’s own `C` shortcut runs in the dashboard folder shown above the terminal. Press `q` to quit the dashboard and read the remaining terminal output. **Reopen Dashboard** starts a new session. DDEV is optional for Local Services. [DDEV dashboard reference](https://github.com/ddev/ddev/blob/v1.25.6/docs/content/users/usage/cli.md#interactive-dashboard)
+
 ## Build from source
 
-Install Xcode or the Xcode Command Line Tools. From the repository root, run:
+Install Xcode or the Xcode Command Line Tools with Swift 6.0 or later. From the repository root, run:
 
 ```sh
 swift test
@@ -38,7 +44,7 @@ See the [release guide](docs/releasing.md) to build and verify the GitHub releas
 
 ## Privacy
 
-The app keeps its service catalog and managed logs on your Mac under `~/Library/Application Support/Lokalhost Manager/`. It does not send telemetry. Docker inventory and actions use a local Unix socket. The app opens browser or Finder destinations when you choose them.
+Localhost Manager keeps its service catalog and managed logs on your Mac under `~/Library/Application Support/Lokalhost Manager/`. Its Local Services view discovers and controls Docker containers through a local Unix socket. Localhost Manager does not collect telemetry. In DDEV mode, the installed DDEV CLI uses its own Docker connection and honors your DDEV analytics preference. Browser and Finder destinations open when you choose them.
 
 Saved commands and service logs can contain credentials or other private data. Review them before sharing.
 
