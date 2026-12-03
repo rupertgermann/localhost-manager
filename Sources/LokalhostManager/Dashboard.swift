@@ -3,7 +3,7 @@ import SwiftUI
 
 struct Dashboard: View {
     @State private var showDDEV = false
-    @StateObject private var ddev = DDEVTerminalSession()
+    @StateObject private var ddev = DDEVStore()
 
     var body: some View {
         ZStack {
@@ -12,7 +12,7 @@ struct Dashboard: View {
                 .disabled(showDDEV)
                 .accessibilityHidden(showDDEV)
             if showDDEV {
-                DDEVView(session: ddev)
+                DDEVView(store: ddev)
             }
         }
         .toolbar {

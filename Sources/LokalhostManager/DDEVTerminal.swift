@@ -9,23 +9,6 @@ final class DDEVTerminalSession: NSObject, ObservableObject {
     @Published private(set) var exitMessage: String?
     private(set) var terminal: DDEVTerminalView?
 
-    static var environment: [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        var paths = (env["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
-        for path in ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Docker.app/Contents/Resources/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] where !paths.contains(path) {
-            paths.append(path)
-        }
-        env["PATH"] = paths.joined(separator: ":")
-        env["TERM"] = "xterm-256color"
-        env["COLORTERM"] = "truecolor"
-        return env
-    }
-
-    static var executable: String? {
-        (environment["PATH"] ?? "").split(separator: ":").map { $0 + "/ddev" }
-            .first(where: FileManager.default.isExecutableFile(atPath:))
-    }
-
     override init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(stop), name: NSApplication.willTerminateNotification, object: nil)
@@ -36,7 +19,7 @@ final class DDEVTerminalSession: NSObject, ObservableObject {
         DispatchQueue.main.async { view?.stop() }
     }
 
-    func start(executable: String, directory: URL, arguments: [String] = ["tui"]) {
+    func start(executable: String, directory: URL, arguments: [String], environment: [String: String]? = nil) {
         guard !isRunning else { return }
         guard executable.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: executable) else {
             exitMessage = "The DDEV executable is unavailable."
@@ -64,9 +47,12 @@ final class DDEVTerminalSession: NSObject, ObservableObject {
         exitMessage = nil
         isRunning = true
         terminal = view
-        // SwiftTerm ignores chdir errors in the child. Check it again there before DDEV can write config.
+        var env = environment ?? DDEVCLI.environment
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        // SwiftTerm ignores chdir errors in the child. Check again before starting the shell.
         view.startProcess(executable: "/bin/sh", args: ["-c", "cd -- \"$1\" || exit 1; shift; exec \"$@\"", "ddev", path, executable] + arguments,
-                          environment: Self.environment.map { "\($0.key)=\($0.value)" })
+                          environment: env.map { "\($0.key)=\($0.value)" })
         if view.process.shellPid == 0 {
             isRunning = false
             exitMessage = "Could not open a terminal for DDEV."

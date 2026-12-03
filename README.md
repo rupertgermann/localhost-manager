@@ -26,11 +26,11 @@ Localhost Manager requires macOS 14 Sonoma or later and runs on Apple Silicon an
 
 ### DDEV projects
 
-Turn on **Show DDEV instances** to open the interactive dashboard from your installed DDEV CLI. Use ↑ and ↓ to select a project, Return to inspect it, and `?` to see the actions for the current view. Press `/` to filter, `r` to refresh, and Esc to go back. Switching to Local Services keeps your DDEV session open.
+Turn on **Show DDEV instances** and click a project. Its details appear beside the list. Click the project folder to open it in Finder, a web address to open it in your browser, or an editor button to open the project in VS Code or PhpStorm. The filter matches the project name, type, status and folder.
 
-Press `D` to review the confirmation before deleting the selected project and its database. By default, `y` takes a database snapshot before deleting, and uppercase `O` deletes without a snapshot. If you have set `omit_snapshot_on_delete: true` in DDEV, the prompt tells you that DDEV will skip the snapshot and still requires `y` to confirm deletion.
+Use the project buttons and **Project Actions** to start, stop, restart or delete the selected project. The detail pane also provides Mailpit, XHGui, logs, a web-container shell, Xdebug, database snapshots and add-on updates when available. Deleting a project requires confirmation and defaults to taking a database snapshot. Skipping it is a separate choice.
 
-Choose **Configure Folder…** to run interactive `ddev config` in a project folder. The dashboard’s own `C` shortcut runs in the dashboard folder shown above the terminal. Press `q` to quit the dashboard and read the remaining terminal output. **Reopen Dashboard** starts a new session. DDEV is optional for Local Services. [DDEV dashboard reference](https://github.com/ddev/ddev/blob/v1.25.6/docs/content/users/usage/cli.md#interactive-dashboard)
+**Configure Folder…** opens a form for creating or updating a DDEV project. **Global Actions** applies to all DDEV projects, including those hidden by the filter. The app runs commands through your installed tools and refreshes the project status afterwards. DDEV is optional for Local Services.
 
 ## Build from source
 
