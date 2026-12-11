@@ -14,7 +14,7 @@ final class DDEVDeployerProviderTests: XCTestCase {
         try files.removeItem(at: project)
     }
 
-    func testInstallsPackagedProviderOnceAndPreservesProjectCustomizations() async throws {
+    func testInstallsPackagedProviderOnceAndRefusesChangedPhaseMappingsOrHelper() async throws {
         let ddev = project.appendingPathComponent("ddev")
         try """
         #!/bin/sh
@@ -31,14 +31,24 @@ final class DDEVDeployerProviderTests: XCTestCase {
         try files.removeItem(at: ddev)
         try await cli.ensureDeployerProvider(in: project)
         let provider = config.appendingPathComponent(DDEVDeployerProvider.provider)
-        let custom = (try String(contentsOf: provider)) + "# Project-specific provider\n"
-        try custom.write(to: provider, atomically: true, encoding: .utf8)
-        try await cli.ensureDeployerProvider(in: project)
-        XCTAssertEqual(try String(contentsOf: provider), custom)
-        try "auth_command:\n  command: echo local\n".write(to: provider, atomically: true, encoding: .utf8)
+        let original = try String(contentsOf: provider)
+        let swapped = original.replacingOccurrences(of: "db_import_command:", with: "phase_placeholder:")
+            .replacingOccurrences(of: "files_import_command:", with: "db_import_command:")
+            .replacingOccurrences(of: "phase_placeholder:", with: "files_import_command:")
+        try swapped.write(to: provider, atomically: true, encoding: .utf8)
         XCTAssertThrowsError(try DDEVDeployerProvider.installationSource(in: project)) {
             XCTAssertTrue($0.localizedDescription.contains("providers/typo3-deployer.yaml"))
         }
+        XCTAssertEqual(try String(contentsOf: provider), swapped)
+
+        try original.write(to: provider, atomically: true, encoding: .utf8)
+        let helper = config.appendingPathComponent(DDEVDeployerProvider.helper)
+        let truncated = "#!/bin/bash\nexit 0\n"
+        try truncated.write(to: helper, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try DDEVDeployerProvider.installationSource(in: project)) {
+            XCTAssertTrue($0.localizedDescription.contains("typo3-deployer-pull/pull.sh"))
+        }
+        XCTAssertEqual(try String(contentsOf: helper), truncated)
     }
 
     func testCustomizedLegacyHelperAndLinkedDestinationStopBeforeInstall() throws {

@@ -36,7 +36,8 @@ final class DDEVDeployerProvider {
     }
 
     private static func conflict(_ url: URL) -> ManagerError {
-        ManagerError("Review the existing file or folder before installing the TYPO3 Deployer provider: " + url.path)
+        ManagerError("The bundled TYPO3 Deployer provider conflicts with " + url.path
+            + ". Review and back up your project changes before replacing them, or run your customized provider from DDEV.")
     }
 
     // DDEV writes through directory links. Verify each destination and its parents before installation.
@@ -57,33 +58,25 @@ final class DDEVDeployerProvider {
     static func installationSource(in directory: URL) throws -> URL? {
         let config = directory.appendingPathComponent(".ddev")
         guard try exists(config, type: S_IFDIR) else { throw ManagerError("The project's .ddev folder is missing.") }
+        let source = try resourceDirectory()
         _ = try exists(config.appendingPathComponent("providers"), type: S_IFDIR)
         let modernURL = config.appendingPathComponent(provider)
         let modern = try contents(modernURL)
-        if let modern {
-            let commands = String(decoding: modern, as: UTF8.self).split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-            guard ["check", "export-db", "import-db", "mirror-files"].allSatisfy({
-                commands.contains("command: exec bash .ddev/" + helper + " " + $0)
-            }) else { throw conflict(modernURL) }
+        if let modern, modern != (try Data(contentsOf: source.appendingPathComponent(provider))) {
+            throw conflict(modernURL)
         }
         _ = try exists(config.appendingPathComponent("typo3-deployer-pull"), type: S_IFDIR)
         let helperURL = config.appendingPathComponent(helper)
         let installedHelper = try contents(helperURL)
-        if modern != nil, installedHelper != nil { return nil }
-
-        let source = try resourceDirectory()
-        if let modern, modern != (try Data(contentsOf: source.appendingPathComponent(provider))) {
-            throw conflict(modernURL)
+        let bundledHelper = try Data(contentsOf: source.appendingPathComponent(helper))
+        if modern != nil, installedHelper == bundledHelper { return nil }
+        if let installedHelper, installedHelper != bundledHelper, !legacyHelperHashes.contains(digest(installedHelper)) {
+            throw conflict(helperURL)
         }
         let legacyURL = config.appendingPathComponent("providers/deployer.yaml")
         if let legacy = try contents(legacyURL), String(decoding: legacy, as: UTF8.self).contains(helper),
            digest(legacy) != legacyProviderHash {
             throw conflict(legacyURL)
-        }
-        if let installedHelper, installedHelper != (try Data(contentsOf: source.appendingPathComponent(helper))),
-           !legacyHelperHashes.contains(digest(installedHelper)) {
-            throw conflict(helperURL)
         }
         let licenseURL = config.appendingPathComponent(license)
         if let installed = try contents(licenseURL), installed != (try Data(contentsOf: source.appendingPathComponent(license))) {
@@ -98,7 +91,7 @@ final class DDEVDeployerProvider {
             // DDEV records a GitHub installation by repository and a local install by source path.
             let lines = String(decoding: data, as: UTF8.self).components(separatedBy: .newlines)
             guard lines.contains("name: typo3-deployer-pull"),
-                  lines.contains("repository: ErHaWeb/ddev-typo3-deployer-pull")
+                  lines.contains(where: { $0.lowercased() == "repository: erhaweb/ddev-typo3-deployer-pull" })
                     || lines.contains(where: { $0.hasPrefix("repository: /") && $0.hasSuffix("/" + resourceName) }) else {
                 throw conflict(manifest)
             }

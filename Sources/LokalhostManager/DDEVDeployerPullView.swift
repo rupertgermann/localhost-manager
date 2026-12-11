@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import SwiftUI
 
@@ -124,7 +125,16 @@ struct DDEVDeployerPullView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Use DDEV 1.25 or later and a Composer-based TYPO3 project. Under hosts in the project’s .hosts.yml, give each source an absolute deploy_path containing the current release link. Add hostname, remote_user or port as needed.")
             Text("Configure the SSH alias \(project.name) in ~/.ssh/config for the selected server, user and port. The provider uses your Mac’s SSH key and trusts the alias to point to the correct server.")
-            Text("All modes require local rsync and valid upload directories. File pulls also need remote rsync. Database pulls need TYPO3 Console 8 or 9 locally and on the server, plus a compatible remote MySQL or MariaDB dump client.")
+            Text("Every transfer requires rsync on your Mac and valid DDEV upload directories.")
+            if mode != .files {
+                Text("For the SQL export, the server needs TYPO3 Console 8 or 9 and a compatible MySQL or MariaDB dump client.")
+            }
+            if mode.importsDatabase {
+                Text("The import also needs TYPO3 Console locally for the database:updateschema command.")
+            }
+            if mode.mirrorsFiles {
+                Text("To mirror uploads, install rsync on the server.")
+            }
             HStack {
                 if let directory = project.directory {
                     finderButton(for: directory.appendingPathComponent(".hosts.yml"), title: "Show .hosts.yml", fallback: "Open Project Folder")
@@ -150,18 +160,22 @@ struct DDEVDeployerPullView: View {
         panel.title = "Save SQL Dump"
         panel.message = "Choose a local folder outside .ddev/.downloads to keep this copy across pulls."
         panel.nameFieldStringValue = project.name + ".sql"
+        let selection = DumpSavePanelDelegate()
+        panel.delegate = selection
         guard panel.runModal() == .OK, let destination = panel.url else { return }
-        let replaceExisting = FileManager.default.fileExists(atPath: destination.path)
+        let replacement = selection.replacement
         savingDump = true
         saveStatus = "Saving dump…"
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) { [project] in
-                    try project.saveDeployerDump(to: destination, replaceExisting: replaceExisting)
+                    try project.saveDeployerDump(to: destination, replacing: replacement)
                 }.value
                 saveStatus = "Saved dump to " + destination.path
             } catch {
-                saveStatus = "Couldn’t save dump. " + error.localizedDescription
+                let message = "Couldn’t save dump. " + error.localizedDescription
+                saveStatus = message
+                AccessibilityNotification.Announcement(message).post()
             }
             savingDump = false
         }
@@ -211,5 +225,17 @@ struct DDEVDeployerPullView: View {
             showSetup = true
         }
         loadingHosts = false
+    }
+}
+
+private final class DumpSavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+    private(set) var replacement: ExistingDumpDestination?
+
+    // AppKit sends this before checking whether it should ask the user to replace the file.
+    func panel(_ sender: Any, userEnteredFilename filename: String, confirmed: Bool) -> String? {
+        if confirmed, let directory = (sender as? NSSavePanel)?.directoryURL {
+            replacement = ExistingDumpDestination(at: directory.appendingPathComponent(filename))
+        }
+        return filename
     }
 }

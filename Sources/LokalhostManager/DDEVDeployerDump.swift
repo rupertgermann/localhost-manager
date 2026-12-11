@@ -1,12 +1,34 @@
 import Foundation
 
+struct ExistingDumpDestination: Equatable {
+    private let device: dev_t
+    private let inode: ino_t
+
+    init?(at url: URL) {
+        var entry = stat()
+        guard LocalVolumes().resolveLocalPath(url.path) != nil, lstat(url.path, &entry) == 0 else { return nil }
+        device = entry.st_dev
+        inode = entry.st_ino
+    }
+}
+
 extension DDEVProject {
     // Stage on the destination volume so even a failed multi-GB copy leaves the previous file intact.
-    func saveDeployerDump(to destination: URL, replaceExisting: Bool) throws {
+    func saveDeployerDump(to destination: URL, replacing confirmed: ExistingDumpDestination?) throws {
         guard let source = deployerDump else { throw ManagerError("The SQL dump is no longer available.") }
-        guard let target = LocalVolumes().resolveLocalPath(destination.path), target != source.path else {
+        let volumes = LocalVolumes()
+        guard let parentPath = volumes.resolveLocalPath(destination.deletingLastPathComponent().path),
+              volumes.resolveLocalPath(destination.path) != nil else {
             throw ManagerError("Choose a different file on a local volume.")
         }
+        let files = FileManager.default
+        let parent = URL(fileURLWithPath: parentPath, isDirectory: true)
+        var relationship = FileManager.URLRelationship.other
+        try files.getRelationship(&relationship, ofDirectoryAt: source.deletingLastPathComponent(), toItemAt: parent)
+        guard relationship == .other else {
+            throw ManagerError("Choose a folder outside this project’s .ddev/.downloads. DDEV clears that folder on a pull.")
+        }
+        let target = parent.appendingPathComponent(destination.lastPathComponent)
         let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard input >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(input) }
@@ -15,19 +37,22 @@ extension DDEVProject {
             throw ManagerError("The SQL dump is no longer available.")
         }
         var existing = stat()
-        if stat(destination.path, &existing) == 0, info.st_dev == existing.st_dev, info.st_ino == existing.st_ino {
+        if stat(target.path, &existing) == 0, info.st_dev == existing.st_dev, info.st_ino == existing.st_ino {
             throw ManagerError("Choose a different file for the saved copy.")
         }
-        let files = FileManager.default
         let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                    appropriateFor: destination, create: true)
+                                    appropriateFor: target, create: true)
         defer { try? files.removeItem(at: staging) }
         let copy = staging.appendingPathComponent("db.sql")
         let output = open(copy.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard output >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(output) }
-        guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) == 0,
-              renamex_np(copy.path, destination.path, replaceExisting ? 0 : UInt32(RENAME_EXCL)) == 0 else {
+        guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let mayReplace = confirmed != nil && confirmed == ExistingDumpDestination(at: target)
+        guard renamex_np(copy.path, target.path, mayReplace ? 0 : UInt32(RENAME_EXCL)) == 0 else {
+            if errno == EEXIST { throw ManagerError("The destination file changed. Choose Save Dump As… again to review it.") }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }

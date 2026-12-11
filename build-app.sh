@@ -28,7 +28,7 @@ if ((${#binaries[@]} == 1)); then
 else
     xcrun lipo -create "${binaries[@]}" -output "$bundle/Contents/MacOS/LokalhostManager"
 fi
-cp -X Resources/AppIcon.icns Resources/SwiftTerm-LICENSE LICENSE "$bundle/Contents/Resources/"
+cp -fX Resources/AppIcon.icns Resources/SwiftTerm-LICENSE LICENSE "$bundle/Contents/Resources/"
 ditto --norsrc "$bin/SwiftTerm_SwiftTerm.bundle" "$bundle/Contents/Resources/SwiftTerm_SwiftTerm.bundle"
 ditto --norsrc "$bin/LokalhostManager_LokalhostManager.bundle" "$bundle/Contents/Resources/LokalhostManager_LokalhostManager.bundle"
 cp -X Info.plist "$bundle/Contents/"

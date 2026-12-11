@@ -47,7 +47,9 @@ Select a running TYPO3 project and choose **Pull from Deployer…**. Select a so
 
 Database imports default to taking a local DDEV snapshot first. Back up uploaded files separately. The source data is copied without anonymization. Move dumps you want to keep out of `.ddev/.downloads` before the next pull because DDEV can clear that directory.
 
-Open **Project and SSH setup** in the pull window to find the project inventory and your SSH configuration. The provider needs DDEV 1.25 or later, local rsync and a Composer-based TYPO3 project. Under `hosts` in the project-root `.hosts.yml`, give each source an absolute `deploy_path` containing Deployer’s `current` link. Set `hostname`, `remote_user` and `port` when needed. Configure the DDEV project name as a working SSH alias for the intended server in `~/.ssh/config`. Database operations require TYPO3 Console 8 or 9 locally and on the server and a compatible MySQL or MariaDB dump client on the server. File transfers require remote rsync. See the [provider’s setup guide](https://github.com/ErHaWeb/ddev-typo3-deployer-pull/tree/v3.0.1#quick-start).
+Open **Project and SSH setup** in the pull window to find the project inventory and your SSH configuration. Every transfer requires DDEV 1.25 or later, rsync on your Mac and a Composer-based TYPO3 project with valid DDEV upload directories. Under `hosts` in the project-root `.hosts.yml`, give each source an absolute `deploy_path` containing Deployer’s `current` link. Set `hostname`, `remote_user` and `port` when needed. Configure the DDEV project name as a working SSH alias for the intended server in `~/.ssh/config`.
+
+Exporting a SQL dump on the server requires TYPO3 Console 8 or 9 and a compatible MySQL or MariaDB dump client. Importing that dump also requires TYPO3 Console in the local DDEV project for `database:updateschema`. Mirroring uploads requires rsync on the server. See the [provider’s setup guide](https://github.com/ErHaWeb/ddev-typo3-deployer-pull/tree/v3.0.1#quick-start).
 
 ## Build from source
 

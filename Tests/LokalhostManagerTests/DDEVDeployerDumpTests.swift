@@ -13,7 +13,7 @@ final class DDEVDeployerDumpTests: XCTestCase {
         try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dump.path)
         let project = try DDEVProject(row: ["name": "fixture", "approot": folder.path])
         let destination = folder.appendingPathComponent("saved.sql")
-        try project.saveDeployerDump(to: destination, replaceExisting: false)
+        try project.saveDeployerDump(to: destination, replacing: nil)
         XCTAssertEqual(try Data(contentsOf: destination), sql)
         XCTAssertEqual(try files.attributesOfItem(atPath: destination.path)[.posixPermissions] as? Int, 0o600)
 
@@ -21,12 +21,35 @@ final class DDEVDeployerDumpTests: XCTestCase {
         try oldData.write(to: destination)
         let oldLink = folder.appendingPathComponent("old.sql")
         try files.linkItem(at: destination, to: oldLink)
-        XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replaceExisting: false))
+        XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replacing: nil))
         XCTAssertEqual(try Data(contentsOf: destination), oldData)
-        try project.saveDeployerDump(to: destination, replaceExisting: true)
+        let confirmed = try XCTUnwrap(ExistingDumpDestination(at: destination))
+        try project.saveDeployerDump(to: destination, replacing: confirmed)
         XCTAssertEqual(try Data(contentsOf: destination), sql)
         XCTAssertEqual(try Data(contentsOf: oldLink), oldData)
-        XCTAssertThrowsError(try project.saveDeployerDump(to: dump, replaceExisting: true))
+        XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replacing: confirmed))
+        XCTAssertThrowsError(try project.saveDeployerDump(to: dump, replacing: ExistingDumpDestination(at: dump)))
         XCTAssertEqual(try Data(contentsOf: dump), sql)
+    }
+
+    func testSaveRejectsDownloadsAndItsSubdirectoriesThroughSymlinks() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: folder) }
+        let downloads = folder.appendingPathComponent(".ddev/.downloads", isDirectory: true)
+        let nested = downloads.appendingPathComponent("nested", isDirectory: true)
+        try files.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("fixture".utf8).write(to: downloads.appendingPathComponent("db.sql"))
+        let alias = folder.appendingPathComponent("alias", isDirectory: true)
+        try files.createSymbolicLink(at: alias, withDestinationURL: downloads)
+        let project = try DDEVProject(row: ["name": "fixture", "approot": folder.path])
+
+        for parent in [downloads, nested, alias, alias.appendingPathComponent("nested")] {
+            let destination = parent.appendingPathComponent("saved.sql")
+            XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replacing: nil)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("outside this project’s .ddev/.downloads"))
+            }
+            XCTAssertFalse(files.fileExists(atPath: destination.path))
+        }
     }
 }
