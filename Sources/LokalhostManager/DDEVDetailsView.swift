@@ -10,6 +10,7 @@ struct DDEVDetailsView: View {
     let perform: (DDEVAction) -> Void
     let showLogs: () -> Void
     let showShell: () -> Void
+    let showDeployerPull: () -> Void
     let report: (String) -> Void
 
     @State private var copied = false
@@ -68,6 +69,18 @@ struct DDEVDetailsView: View {
                         Button("PhpStorm") { openFolder(editor: "PhpStorm", bundleID: "com.jetbrains.PhpStorm") }
                     }.controlSize(.small)
                 }.disabled(project.directory == nil)
+
+                if project.type.lowercased() == "typo3" {
+                    section("Remote Data", icon: "arrow.down.to.line") {
+                        HStack {
+                            Button("Pull from Deployer…", action: showDeployerPull)
+                                .disabled(!canRun || !project.supportsDeployerPull)
+                            if !project.isRunning {
+                                Text("Start this project to pull remote data.").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
 
                 if let details {
                     urls(details)
@@ -191,10 +204,10 @@ struct DDEVDetailsView: View {
                 LabeledContent {
                     Text(verbatim: [addon.version, addon.latestVersion].compactMap { $0 }.joined(separator: " → "))
                 } label: {
-                    if addon.repository.isEmpty {
-                        Text(verbatim: addon.name)
+                    if let url = addon.githubURL {
+                        Link(addon.repository, destination: url)
                     } else {
-                        Link(addon.repository, destination: URL(string: "https://github.com")!.appendingPathComponent(addon.repository))
+                        Text(verbatim: addon.name)
                     }
                 }.font(.callout)
             }

@@ -34,6 +34,21 @@ Use the project buttons and **Project Actions** to start, stop, restart or delet
 
 **Configure Folder…** opens a form for creating or updating a DDEV project. **Global Actions** applies to all DDEV projects, including those hidden by the filter. The app runs commands through your installed tools and refreshes the project status afterwards. DDEV is optional for Local Services.
 
+#### Pull a TYPO3 database or uploads from Deployer
+
+Select a running TYPO3 project and choose **Pull from Deployer…**. Select a source from the project’s `.hosts.yml`, choose a transfer, then click **Review Pull…**. Check the source, SSH alias and local target before confirming. The app prepares the included provider in the project’s `.ddev` folder on first use. Provider installation works offline and takes effect immediately.
+
+| Transfer | Effect on the local project |
+| --- | --- |
+| Database and files | Imports the remote database, then mirrors uploads. If a file transfer fails, the database may already have been replaced. |
+| Database only | Replaces the local database, updates the schema and clears TYPO3 caches. |
+| Files only | Mirrors the directories in DDEV’s `upload_dirs` (default `fileadmin`). Files missing from the source can be deleted locally. |
+| Download SQL dump | Saves a validated dump to `.ddev/.downloads/db.sql`. Use **Save Dump As…** to keep a private copy elsewhere or **Show Dump in Finder** to locate it. |
+
+Database imports default to taking a local DDEV snapshot first. Back up uploaded files separately. The source data is copied without anonymization. Move dumps you want to keep out of `.ddev/.downloads` before the next pull because DDEV can clear that directory.
+
+Open **Project and SSH setup** in the pull window to find the project inventory and your SSH configuration. The provider needs DDEV 1.25 or later, local rsync and a Composer-based TYPO3 project. Under `hosts` in the project-root `.hosts.yml`, give each source an absolute `deploy_path` containing Deployer’s `current` link. Set `hostname`, `remote_user` and `port` when needed. Configure the DDEV project name as a working SSH alias for the intended server in `~/.ssh/config`. Database operations require TYPO3 Console 8 or 9 locally and on the server and a compatible MySQL or MariaDB dump client on the server. File transfers require remote rsync. See the [provider’s setup guide](https://github.com/ErHaWeb/ddev-typo3-deployer-pull/tree/v3.0.1#quick-start).
+
 ## Build from source
 
 Install Xcode or the Xcode Command Line Tools with Swift 6.0 or later. From the repository root, run:
@@ -58,4 +73,4 @@ Support development on [Patreon](https://patreon.com/rupertgermann) or [Buy Me a
 
 ## License
 
-[MIT](LICENSE)
+Localhost Manager uses the [MIT license](LICENSE). Eric Harrer’s bundled TYPO3 Deployer Pull provider uses [GPL-2.0-or-later](Sources/LokalhostManager/Resources/ddev-typo3-deployer-pull-v3.0.1/LICENSE.txt).

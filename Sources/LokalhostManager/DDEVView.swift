@@ -8,7 +8,7 @@ struct DDEVView: View {
     @FocusState private var listFocused: Bool
 
     private enum Panel: Identifiable {
-        case configuration(URL), logs(DDEVProject), shell(DDEVProject), output
+        case configuration(URL), logs(DDEVProject), shell(DDEVProject), deployerPull(DDEVProject), output
         case confirmation(DDEVAction, DDEVProject?, String)
 
         var id: String {
@@ -16,6 +16,7 @@ struct DDEVView: View {
             case .configuration: "configuration"
             case .logs: "logs"
             case .shell: "shell"
+            case .deployerPull: "deployerPull"
             case .output: "output"
             case .confirmation: "confirmation"
             }
@@ -83,6 +84,7 @@ struct DDEVView: View {
                 }
             case let .logs(project): DDEVLogsView(cli: store.cli, project: project)
             case let .shell(project): DDEVShellView(cli: store.cli, project: project)
+            case let .deployerPull(project): DDEVDeployerPullView(store: store, project: project)
             case .output: outputPanel
             case let .confirmation(action, project, message):
                 DDEVConfirmation(action: action, subject: project?.name, message: message) { confirmed in
@@ -203,6 +205,7 @@ struct DDEVView: View {
                             perform: { request($0, project: project) },
                             showLogs: { panel = .logs(project) },
                             showShell: { panel = .shell(project) },
+                            showDeployerPull: { panel = .deployerPull(project) },
                             report: store.report)
                 .id(project.id)
         } else if !store.inventoryAvailable && !store.loading && store.error != nil {
@@ -246,12 +249,7 @@ struct DDEVView: View {
     private var outputPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("DDEV Output").font(.title2.bold())
-            ScrollView([.vertical, .horizontal]) {
-                Text(verbatim: [store.error, store.output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"))
-                    .font(.callout.monospaced()).textSelection(.enabled).padding(10)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(nsColor: .textBackgroundColor))
+            DDEVOutputText(text: [store.error, store.output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"))
             HStack { Spacer(); Button("Close") { panel = nil }.keyboardShortcut(.cancelAction) }
         }.padding(20).frame(minWidth: 570, minHeight: 340)
     }
@@ -289,6 +287,18 @@ struct DDEVView: View {
             return
         }
         panel = .confirmation(action, project, message)
+    }
+}
+
+struct DDEVOutputText: View {
+    let text: String
+
+    var body: some View {
+        ScrollView([.vertical, .horizontal]) {
+            Text(verbatim: text).font(.callout.monospaced()).textSelection(.enabled).padding(10)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .textBackgroundColor))
     }
 }
 

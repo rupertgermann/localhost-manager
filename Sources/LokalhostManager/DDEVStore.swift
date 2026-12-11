@@ -93,18 +93,8 @@ final class DDEVStore: ObservableObject {
     func report(_ message: String) { error = message }
 
     func perform(_ action: DDEVAction, project: DDEVProject?) async {
-        guard !busy, inventoryAvailable else { return }
-        busy = true
-        defer { busy = false }
-        inventoryRevision += 1
-        loading = false
-        detailTask?.cancel()
-        loadingDetails = false
-        error = nil
         let title = [action.title, project?.name].compactMap { $0 }.joined(separator: " · ")
-        output = title + "…"
-        var failure: String?
-        do {
+        await runAction(title) { [cli] update in
             let directory: URL?
             if action.isGlobal {
                 directory = nil
@@ -119,16 +109,38 @@ final class DDEVStore: ObservableObject {
             } else if let project {
                 directory = try await cli.validatedDirectory(for: project, requireRunning: action == .snapshot)
             } else { throw ManagerError("Select a DDEV project first.") }
-            let result: String
-            let update: @MainActor @Sendable (String) -> Void = { [weak self] text in
-                self?.output = title + "\n" + text
-            }
             if case let .xdebug(enabled) = action, let project {
-                result = try await cli.setXdebug(enabled, for: project, onOutput: update)
-            } else {
-                let arguments = try action.arguments(projectName: project?.name)
-                result = try await cli.run(arguments, directory: directory, onOutput: update)
+                return try await cli.setXdebug(enabled, for: project, onOutput: update)
             }
+            let arguments = try action.arguments(projectName: project?.name)
+            return try await cli.run(arguments, directory: directory, onOutput: update)
+        }
+    }
+
+    @discardableResult
+    func performDeployerPull(project: DDEVProject, host: String, mode: DDEVDeployerPullMode, snapshot: Bool) async -> Bool {
+        await runAction("TYPO3 Deployer Pull · \(project.name) · \(host) · \(mode.rawValue)") { [self] update in
+            guard let selected, selected.id == project.id, selected.directory == project.directory else {
+                throw ManagerError("Select the project again before pulling.")
+            }
+            return try await cli.deployerPull(project: project, host: host, mode: mode, snapshot: snapshot, onOutput: update)
+        }
+    }
+
+    @discardableResult
+    private func runAction(_ title: String, operation: (@escaping @MainActor @Sendable (String) -> Void) async throws -> String) async -> Bool {
+        guard !busy, inventoryAvailable else { return false }
+        busy = true
+        defer { busy = false }
+        inventoryRevision += 1
+        loading = false
+        detailTask?.cancel()
+        loadingDetails = false
+        error = nil
+        output = title + "…"
+        var failure: String?
+        do {
+            let result = try await operation { [weak self] text in self?.output = title + "\n" + text }
             output = result.isEmpty ? title + " completed." : title + "\n" + result
         } catch {
             failure = error.localizedDescription
@@ -136,5 +148,6 @@ final class DDEVStore: ObservableObject {
         }
         await reload()
         if let failure { error = failure }
+        return failure == nil
     }
 }

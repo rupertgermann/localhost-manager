@@ -176,13 +176,14 @@ struct DDEVCLI {
         return includeExtras ? try await supplements(for: project, details: base) : base
     }
 
-    func validatedDirectory(for project: DDEVProject, requireRunning: Bool = false) async throws -> URL {
+    func validatedDirectory(for project: DDEVProject, requireRunning: Bool = false, requiredType: String? = nil) async throws -> URL {
         let projects = try await projects()
         guard let fresh = projects.first(where: { $0.id == project.id }),
               let original = project.directory, fresh.directory == original else {
             throw ManagerError("This DDEV project has moved or is no longer available. Select it again.")
         }
         guard !requireRunning || fresh.isRunning else { throw ManagerError("This DDEV project is no longer running.") }
+        if let requiredType, fresh.type != requiredType { throw ManagerError("This action requires a running \(requiredType.uppercased()) project.") }
         return try projectDirectory(fresh)
     }
 
@@ -229,7 +230,7 @@ struct DDEVCLI {
                     return DDEVAddon(name: name, version: row["Version"] as? String ?? "", repository: row["Repository"] as? String ?? "")
                 }
             }
-            if details.addons.contains(where: { !$0.repository.isEmpty }) {
+            if details.addons.contains(where: { $0.githubURL != nil }) {
                 let catalog = try await run(["add-on", "list", "-j"], timeout: 12)
                 let releases = try Self.payload(catalog, as: [[String: Any]].self)
                 var versions: [String: String] = [:]
@@ -238,7 +239,7 @@ struct DDEVCLI {
                         versions[(owner + "/" + repo).lowercased()] = tag
                     }
                 }
-                for i in details.addons.indices {
+                for i in details.addons.indices where details.addons[i].githubURL != nil {
                     details.addons[i].checkRelease(versions[details.addons[i].repository.lowercased()])
                 }
             }
@@ -252,10 +253,14 @@ struct DDEVCLI {
     }
 
     private func xdebug(_ mode: String, project: DDEVProject, onOutput: (@MainActor @Sendable (String) -> Void)? = nil) async throws -> String {
+        try await runInWebContainer(["/usr/local/lib/ddev/global-commands/web/xdebug", mode], project: project, onOutput: onOutput)
+    }
+
+    func runInWebContainer(_ arguments: [String], project: DDEVProject, onOutput: (@MainActor @Sendable (String) -> Void)? = nil) async throws -> String {
         guard let docker = findExecutable("docker") else { throw ManagerError("Docker CLI not found.") }
         // Unlike ddev exec, Docker exec cannot implicitly start a project that stopped during the refresh.
         let directory = try projectDirectory(project)
-        return try await execute(docker, ["exec", "ddev-\(project.name)-web", "/usr/local/lib/ddev/global-commands/web/xdebug", mode], directory: directory, timeout: 15, onOutput: onOutput)
+        return try await execute(docker, ["exec", "ddev-\(project.name)-web"] + arguments, directory: directory, timeout: 15, onOutput: onOutput)
     }
 
     func sharedHealth(for projects: [DDEVProject]) async throws -> [DDEVField] {
