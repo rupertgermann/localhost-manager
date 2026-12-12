@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [.package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0")],
     targets: [
-        .executableTarget(name: "LokalhostManager", dependencies: ["SwiftTerm"], resources: [
+        .target(name: "ManagedLogCapture"),
+        .executableTarget(name: "LokalhostManager", dependencies: ["SwiftTerm", "ManagedLogCapture"], resources: [
             .copy("Resources/ddev-typo3-deployer-pull-v3.0.1")
         ]),
         .testTarget(name: "LokalhostManagerTests", dependencies: ["LokalhostManager"])
