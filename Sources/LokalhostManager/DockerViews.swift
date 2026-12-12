@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 struct DockerServiceView: View {
@@ -9,6 +8,7 @@ struct DockerServiceView: View {
     @State private var editing = false
 
     var body: some View {
+        let targets = row.webTargets
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.editableRecord.name).font(.body.weight(.semibold))
@@ -33,7 +33,7 @@ struct DockerServiceView: View {
                     }
                     ForEach(current.ports, id: \.self) { port in
                         let url = current.state == "running" ?
-                            WebTarget.browserURL(for: port.host, saved: row.webTargets, containerPort: port.destination) : nil
+                            WebTarget.browserURL(for: port.host, saved: targets, containerPort: port.destination) : nil
                         EndpointLine(text: port.description, url: url)
                     }
                 } else { Text("—").foregroundStyle(.secondary) }
@@ -54,23 +54,13 @@ struct DockerServiceView: View {
                     }
                 }
                 HStack {
-                    if row.webTargets.count == 1, let target = row.webTargets.first {
-                        Button("Open") { open(target) }
-                    } else if row.webTargets.count > 1 {
-                        Menu("Open") {
-                            ForEach(row.webTargets, id: \.self) { target in Button(target.absoluteString) { open(target) } }
-                        }.fixedSize()
-                    }
+                    OpenWebTargets(targets: targets)
                     Button("Logs") { if let current = row.current { showLogs(current) } }.disabled(row.current == nil)
                     Button("Assign") { editing = true }.disabled(!store.ready)
                 }
             }
         }
         .sheet(isPresented: $editing) { DockerEditor(row: row, docker: docker) }
-    }
-
-    private func open(_ url: URL) {
-        if !NSWorkspace.shared.open(url) { store.message = "Could not open the web address." }
     }
 }
 
