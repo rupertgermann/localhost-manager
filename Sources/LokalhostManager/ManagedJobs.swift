@@ -97,7 +97,7 @@ struct ManagedJobs {
         return state
     }
 
-    private func inspect(_ run: ManagedRun) throws -> ManagedStatus {
+    private func inspect(_ run: ManagedRun, retryPID: Bool = true) throws -> ManagedStatus {
         let (code, output) = try launchctl(["print", "\(domain)/\(run.label)"])
         if code == 113 { return ManagedStatus(run: run, identity: nil, loaded: false, exitCode: nil) }
         guard code == 0 else { throw ManagerError("Could not read launchd status (code \(code)).") }
@@ -110,6 +110,8 @@ struct ManagedJobs {
         if let pid = field("pid").flatMap(pid_t.init) {
             guard let identity = ProcessIdentity.read(pid), identity.uid == getuid(),
                   run.identity == nil || run.identity == identity else {
+                // A short command can exit between launchctl print and proc_pidinfo.
+                if retryPID { return try inspect(run, retryPID: false) }
                 throw ManagerError("Could not verify the identity of the running process.")
             }
             root = identity
@@ -315,7 +317,13 @@ struct ManagedJobs {
     private func launch(_ service: UUID, _ configuration: [String: Any], previous: ManagedRun?) throws {
         let fm = FileManager.default
         let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-        let history = previous.flatMap { run in run.previousLogRuns.map { $0 + [run.id] } } ?? []
+        var history = previous?.previousLogRuns ?? []
+        var entry = stat()
+        if let previous, previous.previousLogRuns != nil,
+           lstat(log(previous, stderr: false).path, &entry) == 0 || lstat(log(previous, stderr: true).path, &entry) == 0 {
+            // A recorded launch interrupted before capture started has no logs to retain.
+            history.append(previous.id)
+        }
         var run = ManagedRun(serviceID: service, previousLogRuns: history)
         let jobFolder = runFolder(run)
         try fm.createDirectory(at: jobFolder, withIntermediateDirectories: true, attributes: permissions)
@@ -338,13 +346,25 @@ struct ManagedJobs {
         guard bootstrap == 0 else { throw ManagerError("launchd could not load the user job (code \(bootstrap)).") }
         let (kickstart, output) = try launchctl(["kickstart", "-p", "\(domain)/\(run.label)"])
         guard kickstart == 0 else { throw ManagerError("launchd could not start the service (code \(kickstart)).") }
-        if let pid = pid_t(output.trimmingCharacters(in: .whitespacesAndNewlines)),
-           let identity = ProcessIdentity.read(pid), identity.uid == getuid() {
-            run.identity = identity
-            try save(run)
+        let pid = pid_t(output.trimmingCharacters(in: .whitespacesAndNewlines))
+        let deadline = ContinuousClock.now + .seconds(8)
+        let stderr = log(run, stderr: true)
+        // The dyld startup of a cold executable can outlast the shell's early-exit window.
+        // Capture creates stderr last. Its presence means both streams are ready.
+        while !fm.fileExists(atPath: stderr.path), ContinuousClock.now < deadline {
+            if let pid, kill(pid, 0) < 0 && errno == ESRCH { break }
+            Thread.sleep(forTimeInterval: 0.05)
         }
         Thread.sleep(forTimeInterval: 0.35)
         let state = try inspect(run)
+        if let identity = state.identity {
+            guard pid == nil || pid == identity.pid else { throw ManagerError("The launchd process has changed.") }
+            run.identity = identity
+            try save(run)
+            guard fm.fileExists(atPath: stderr.path) else {
+                throw ManagerError("launchd started the run, but its log capture is still initializing. Check the service status.")
+            }
+        }
         if let code = state.exitCode, !state.isRunning, code != 0 {
             let reason = code == 127 ? "Program not found" : code == 126 ? "Program is not executable" : "Command exited early"
             throw ManagerError("Start failed: \(reason) (exit code \(code)).")

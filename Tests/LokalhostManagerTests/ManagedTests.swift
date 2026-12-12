@@ -16,6 +16,16 @@ final class ManagedTests: XCTestCase {
         }
     }
 
+    private func waitForExit(_ service: ServiceRecord, in jobs: ManagedJobs) async throws -> ManagedStatus {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while true {
+            let state = try XCTUnwrap(try jobs.status(service.id))
+            if !state.isRunning { return state }
+            guard ContinuousClock.now < deadline else { throw ManagerError("Timed out waiting for \(service.name) to exit.") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     func testManagedLogsStayBoundedWithoutManagerAndKeepFinalOutputAndExitCode() async throws {
         guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
             throw XCTSkip("Benötigt launchd.")
@@ -50,16 +60,17 @@ final class ManagedTests: XCTestCase {
         XCTAssertTrue(live.isRunning)
         for stderr in [false, true] {
             let file = reopened.log(live.run, stderr: stderr)
-            let bytes = try Data(contentsOf: file)
-            XCTAssertLessThanOrEqual(bytes.count, 5 * 1024 * 1024)
             let tail = stderr ? "live stderr\n" : "live stdout\n"
-            XCTAssertTrue(bytes.suffix(tail.utf8.count).elementsEqual(tail.utf8))
+            var visible = false
+            while !visible && ContinuousClock.now < deadline {
+                if case let .output(output, _) = FileLog.read(path: file.path) { visible = output.hasSuffix(tail) }
+                if !visible { try await Task.sleep(for: .milliseconds(50)) }
+            }
+            XCTAssertTrue(visible, "Missing live output: \(tail)")
+            XCTAssertLessThanOrEqual(try Data(contentsOf: file).count, 5 * 1024 * 1024)
         }
         try Data().write(to: folder.appendingPathComponent("finish"))
-        while try reopened.status(service.id)?.isRunning == true, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let state = try XCTUnwrap(try reopened.status(service.id))
+        let state = try await waitForExit(service, in: reopened)
         XCTAssertEqual(state.exitCode, 42)
         for stderr in [false, true] {
             let path = reopened.log(state.run, stderr: stderr)
@@ -94,7 +105,9 @@ final class ManagedTests: XCTestCase {
         var runs: [ManagedRun] = []
         for iteration in 0..<7 {
             try await jobs.perform(.start, row: ServiceRow(record: service))
-            let run = try XCTUnwrap(try jobs.status(service.id)?.run)
+            let finished = try await waitForExit(service, in: jobs)
+            XCTAssertEqual(finished.exitCode, 0)
+            let run = finished.run
             runs.append(run)
             let out = jobs.log(run, stderr: false), err = jobs.log(run, stderr: true)
             XCTAssertTrue(try String(contentsOf: out).hasSuffix("out"))
@@ -109,6 +122,11 @@ final class ManagedTests: XCTestCase {
             } else if iteration == 1 {
                 try fm.removeItem(at: out)
                 try Data("replacement".utf8).write(to: out)
+            } else if iteration == 5 {
+                // A quit between saving the next label and bootstrapping it produces no output.
+                try jobs.bootout(run)
+                let interrupted = ManagedRun(serviceID: service.id, previousLogRuns: runs.suffix(4).map(\.id))
+                try JSONEncoder().encode(interrupted).write(to: current, options: .atomic)
             }
         }
         XCTAssertEqual(try String(contentsOf: legacyLog), "legacy")
