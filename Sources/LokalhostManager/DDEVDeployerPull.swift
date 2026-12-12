@@ -119,7 +119,7 @@ extension DDEVCLI {
         if pull.shouldSnapshot {
             try await step("Creating a database snapshot") { update in
                 let current = try await deployerDirectory(for: project)
-                return try await createVerifiedSnapshot(for: project, in: current, onOutput: update)
+                return try await createVerifiedSnapshot(for: project, in: current, beforePull: true, onOutput: update)
             }
         }
         var downloadedDump: DeployerDump?

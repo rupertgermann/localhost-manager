@@ -43,7 +43,7 @@ enum DDEVAction: Hashable {
         case .launch: return ["launch"]
         case .launchMailpit: return ["mailpit"]
         case .launchXHGui: return ["xhgui"]
-        case .snapshot: return ["snapshot"]
+        case .snapshot: throw ManagerError("Database snapshots require verification after creation.")
         case .restore(let snapshot):
             guard !snapshot.isEmpty, !snapshot.contains("\0") else { throw ManagerError("Select a database snapshot.") }
             return ["snapshot", "restore", "--", snapshot]

@@ -178,13 +178,28 @@ struct DDEVDetails {
     }
 
     mutating func recordSnapshots(_ snapshots: [[String: Any]]) {
-        if let latest = snapshots.first {
-            latestSnapshot = latest["Path"] as? String
-            let label = latest["Label"] as? String ?? latest["Name"] as? String
-            let date = (latest["Created"] as? String).map { String($0.prefix(10)) }
-            latestSnapshotDescription = [label, date].compactMap { $0 }.joined(separator: " · ")
+        let latest = snapshots.first
+        func field(_ key: String) -> String? {
+            guard let value = latest?[key] as? String, !value.contains("\0"),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
         }
-        let summary = latestSnapshotDescription.map { "\(snapshots.count) · Latest \($0)" } ?? "None"
+
+        // Only older DDEV versions omit Path. A malformed worktree path must never resolve to a local name.
+        if latest?["Path"] != nil {
+            latestSnapshot = field("Path")
+        } else if let name = field("Name"), !name.contains("/"), name != ".", name != "..",
+                  !snapshots.dropFirst().contains(where: { $0["Name"] as? String == name }) {
+            latestSnapshot = name
+        } else {
+            latestSnapshot = nil
+        }
+        latestSnapshotDescription = latestSnapshot.map { target in
+            let label = field("Label") ?? target
+            let date = field("Created").map { String($0.prefix(10)) }
+            return [label, date].compactMap { $0 }.joined(separator: " · ")
+        }
+        let summary = snapshots.isEmpty ? "None" : "\(snapshots.count) · Latest \(latestSnapshotDescription ?? "unavailable")"
         settings.append(DDEVField(label: "Snapshots", value: summary))
     }
 }

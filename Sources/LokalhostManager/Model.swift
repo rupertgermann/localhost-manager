@@ -52,7 +52,11 @@ struct ServiceRow: Identifiable {
             managed?.listeners.contains(where: { LocalListener.isDockerForwarder($0.executable) }) == true {
             return LocalListener.dockerControlError
         }
-        return listener?.controlError
+        if let error = listener?.controlError { return error }
+        if let record, let listener, managed?.isRunning != true, listener.identity != record.lastIdentity {
+            return "Use Edit and Save to confirm this process before stopping it."
+        }
+        return nil
     }
 
     var id: String {
@@ -130,6 +134,30 @@ struct Catalog: Codable {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return Catalog() }
     }
 
+    func addingProject(name: String, directory: String) throws -> Catalog {
+        let path = (directory as NSString).expandingTildeInPath
+        let volumes = LocalVolumes()
+        guard let folder = volumes.resolveLocalPath(path) else {
+            throw ManagerError("Choose a project folder on a local filesystem.")
+        }
+        var selected = stat()
+        guard folder.hasPrefix("/"), stat(folder, &selected) == 0, selected.st_mode & S_IFMT == S_IFDIR else {
+            throw ManagerError("Choose an existing project folder.")
+        }
+        // A macOS data volume can expose the same directory under two canonical paths.
+        for project in projects {
+            var existing = stat()
+            guard let local = volumes.resolveLocalPath(project.directory), local.hasPrefix("/"),
+                  stat(local, &existing) == 0 else { continue }
+            if selected.st_dev == existing.st_dev, selected.st_ino == existing.st_ino {
+                throw ManagerError("This folder already belongs to “\(project.name)”. Choose a different folder.")
+            }
+        }
+        var next = self
+        next.projects.append(Project(name: name.trimmingCharacters(in: .whitespacesAndNewlines), directory: folder))
+        return next
+    }
+
     func project(for directory: String?) -> UUID? {
         guard let directory else { return nil }
         let candidates = projects.filter {
@@ -150,12 +178,19 @@ struct Catalog: Codable {
             rows.append(ServiceRow(record: record, listener: state.listeners.first, projectID: record.projectID ?? project(for: record.directory), managed: state))
         }
         let external = listeners.filter { $0.identity.map { !claimed.contains($0) } ?? true }
+        let activeIdentities = Set(external.compactMap(\.identity))
         for listener in external {
             var record = services.first { !used.contains($0.id) && $0.lastIdentity != nil && $0.lastIdentity == listener.identity }
             if record == nil, let directory = listener.directory, let executable = listener.executable {
                 let candidates = services.filter { $0.directory == directory && $0.executable == executable }
                 let siblings = listeners.filter { $0.directory == directory && $0.executable == executable }
-                if candidates.count == 1 && siblings.count == 1 && !used.contains(candidates[0].id) { record = candidates[0] }
+                if candidates.count == 1, siblings.count == 1, let candidate = candidates.first,
+                   !used.contains(candidate.id), candidate.lastIdentity.map(activeIdentities.contains) != true {
+                    let known = (candidate.externalPorts ?? []).union(managed[candidate.id]?.observedBindings ?? [])
+                    if known.isEmpty || Set(known.map(\.port)) == Set(listener.bindings.map(\.port)) {
+                        record = candidate
+                    }
+                }
             }
             if let record { used.insert(record.id) }
             rows.append(ServiceRow(record: record, listener: listener, projectID: record?.projectID ?? project(for: listener.directory), managed: record.flatMap { managed[$0.id] }))
