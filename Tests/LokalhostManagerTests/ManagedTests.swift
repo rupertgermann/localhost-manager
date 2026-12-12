@@ -2,6 +2,20 @@ import XCTest
 @testable import LokalhostManager
 
 final class ManagedTests: XCTestCase {
+    private func waitForListener(_ service: ServiceRecord, in jobs: ManagedJobs) async throws -> ManagedStatus {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while true {
+            let inventory = try await ListenerInventory.scan()
+            let state = try XCTUnwrap(try jobs.status(service.id, listeners: inventory.listeners))
+            if !state.listeners.isEmpty { return state }
+            guard state.isRunning, ContinuousClock.now < deadline else {
+                let stderr = try? String(contentsOf: jobs.log(state.run, stderr: true))
+                throw ManagerError("No listener for \(service.name) (\(state.description), \(inventory.visibility)). \(inventory.warning ?? "") \(stderr ?? "")")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     func testEnvValuesAreLiteralAndParseErrorsHideSecrets() throws {
         let env = try ManagedEnvironment.parse("# local\nTOKEN='$(echo abc)'\nEMPTY=\nWITH_EQUALS=a=b\n")
         XCTAssertEqual(env, ["TOKEN": "$(echo abc)", "EMPTY": "", "WITH_EQUALS": "a=b"])
@@ -65,8 +79,8 @@ final class ManagedTests: XCTestCase {
             XCTFail("Der Dienst läuft bereits")
         } catch { XCTAssertTrue(error.localizedDescription.contains("running")) }
         let reopened = ManagedJobs(directory: data)
-        let inventory = try await ListenerInventory.scan()
-        let rows = Catalog(services: [record]).rows(for: inventory.listeners, managed: [record.id: try XCTUnwrap(try reopened.status(record.id, listeners: inventory.listeners))])
+        let ready = try await waitForListener(record, in: reopened)
+        let rows = Catalog(services: [record]).rows(for: ready.listeners, managed: [record.id: ready])
         let row = try XCTUnwrap(rows.first { $0.record?.id == record.id })
         let port = try XCTUnwrap(row.listener?.bindings.first?.port)
         XCTAssertNotEqual(state.identity?.pid, row.listener?.pid)
@@ -92,10 +106,14 @@ final class ManagedTests: XCTestCase {
         }
         XCTAssertEqual(attempts.filter { if case .success = $0 { return true }; return false }.count, 1)
         XCTAssertTrue(attempts.contains { if case let .failure(error) = $0 { return error.localizedDescription.contains("action") }; return false })
-        let nextInventory = try await ListenerInventory.scan()
-        let next = try XCTUnwrap(try reopened.status(record.id, listeners: nextInventory.listeners))
-        defer { _ = try? jobs.bootout(next.run) }
+        defer { if let current = try? jobs.status(record.id) { try? jobs.bootout(current.run) } }
+        let next = try await waitForListener(record, in: reopened)
         XCTAssertNotEqual(state.run.id, next.run.id)
+        do {
+            try await reopened.perform(.stop, row: row)
+            XCTFail("Eine veraltete Zeile darf den neuen Lauf nicht beenden.")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("run has changed"), error.localizedDescription) }
+        XCTAssertEqual(try reopened.status(record.id)?.identity, next.identity)
         XCTAssertNil(ProcessIdentity.read(try XCTUnwrap(row.listener?.pid)))
         XCTAssertTrue(try String(contentsOf: reopened.log(next.run, stderr: false)).hasPrefix("second-run "))
         XCTAssertTrue(try String(contentsOf: reopened.log(state.run, stderr: false)).hasPrefix("managed-start "))
@@ -128,8 +146,7 @@ final class ManagedTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         try await jobs.perform(.start, row: ServiceRow(record: first))
         defer { if let state = try? jobs.status(first.id) { try? jobs.bootout(state.run) } }
-        let listeners = try await ListenerInventory.scan().listeners
-        let state = try XCTUnwrap(try jobs.status(first.id, listeners: listeners))
+        let state = try await waitForListener(first, in: jobs)
         let executable = try XCTUnwrap(state.listeners.first?.executable)
         let second = ServiceRecord(name: "API", directory: directory, startCommand: command, executable: executable)
         do {
@@ -138,15 +155,15 @@ final class ManagedTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("external service"), error.localizedDescription) }
         try await jobs.perform(.start, row: ServiceRow(record: second), services: [first, second])
         defer { if let state = try? jobs.status(second.id) { try? jobs.bootout(state.run) } }
-        let fresh = try await ListenerInventory.scan().listeners
-        let api = try XCTUnwrap(try jobs.status(second.id, listeners: fresh))
+        let api = try await waitForListener(second, in: jobs)
         XCTAssertEqual(api.listeners.count, 1)
         XCTAssertNotEqual(try XCTUnwrap(api.identity), state.identity)
         try await jobs.perform(.stop, row: ServiceRow(record: second, managed: api))
         XCTAssertEqual(try jobs.status(first.id)?.identity, state.identity)
     }
 
-    func testRefreshedRowRefusesRestartWhenChildPortWasTakenOver() async throws {
+    @MainActor
+    func testRefreshedRowAllowsStopButRefusesRestartWhenChildPortWasTakenOver() async throws {
         guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
             throw XCTSkip("Benötigt eine lokale macOS-GUI-Anmeldung mit launchd.")
         }
@@ -157,25 +174,41 @@ final class ManagedTests: XCTestCase {
         let script = #"/usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die; sleep 90'; sleep 90"#
         let service = ServiceRecord(name: "Starter", directory: directory.path, startCommand: script)
         try await jobs.perform(.start, row: ServiceRow(record: service))
-        let listeners = try await ListenerInventory.scan().listeners
-        let state = try XCTUnwrap(try jobs.status(service.id, listeners: listeners))
-        defer { _ = try? jobs.bootout(state.run) }
+        defer { if let current = try? jobs.status(service.id) { try? jobs.bootout(current.run) } }
+        let state = try await waitForListener(service, in: jobs)
         let child = try XCTUnwrap(state.listeners.first)
         try await ExternalProcess.stop(child)
         let replacement = try ListenerFixture(port: try XCTUnwrap(child.bindings.first?.port))
         defer { replacement.close() }
-        let refreshed = try await ListenerInventory.scan().listeners
-        let current = try XCTUnwrap(try jobs.status(service.id, listeners: refreshed))
-        XCTAssertTrue(current.isRunning)
-        XCTAssertTrue(current.listeners.isEmpty)
+        try Catalog(services: [service]).write(to: directory.appendingPathComponent("catalog.json"))
+        let store = AppStore(dataDirectory: directory)
+        await store.load()
+        let rows = store.catalog.rows(for: store.inventory.listeners, managed: store.managed)
+        let row = try XCTUnwrap(rows.first { $0.record?.id == service.id })
+        XCTAssertEqual(row.managed?.identity, state.identity)
+        XCTAssertTrue(row.bindings.isEmpty)
         do {
-            try await jobs.perform(.restart, row: ServiceRow(record: service, managed: current))
+            try await jobs.perform(.restart, row: row)
             XCTFail("Portübernahme muss Neustart sperren.")
         } catch { XCTAssertTrue(error.localizedDescription.contains("in use"), error.localizedDescription) }
         let after = try XCTUnwrap(try jobs.status(service.id))
-        defer { _ = try? jobs.bootout(after.run) }
         XCTAssertEqual(after.identity, state.identity)
         XCTAssertTrue(replacement.process.isRunning)
+
+        await store.perform(.stop, row: row)
+        XCTAssertEqual(store.managed[service.id]?.isRunning, false)
+        XCTAssertEqual(store.managed[service.id]?.loaded, false)
+        XCTAssertNil(ProcessIdentity.read(try XCTUnwrap(state.identity?.pid)))
+        let message = try XCTUnwrap(store.message)
+        XCTAssertTrue(message.contains("Run stopped"), message)
+        XCTAssertTrue(message.contains("Port \(replacement.port) still in use"), message)
+        XCTAssertTrue(replacement.process.isRunning)
+        let client = Process()
+        client.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        client.arguments = ["-z", "-w", "1", "127.0.0.1", String(replacement.port)]
+        try client.run()
+        client.waitUntilExit()
+        XCTAssertEqual(client.terminationStatus, 0)
     }
 
     func testConfirmedStandaloneListenerCanRestartAsManagedService() async throws {
@@ -189,15 +222,13 @@ final class ManagedTests: XCTestCase {
         let command = #"exec /usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die; sleep 90'"#
         let original = ServiceRecord(name: "Terminalersatz", directory: directory.path, startCommand: command)
         try await jobs.perform(.start, row: ServiceRow(record: original))
-        let listeners = try await ListenerInventory.scan().listeners
-        let oldRun = try XCTUnwrap(try jobs.status(original.id, listeners: listeners))
-        defer { try? jobs.bootout(oldRun.run) }
+        defer { if let current = try? jobs.status(original.id) { try? jobs.bootout(current.run) } }
+        let oldRun = try await waitForListener(original, in: jobs)
         let external = try XCTUnwrap(oldRun.listeners.first)
         let confirmed = ServiceRecord(name: "Übernommen", directory: directory.path, startCommand: command, lastIdentity: external.identity)
         try await jobs.perform(.restart, row: ServiceRow(record: confirmed, listener: external))
-        let fresh = try await ListenerInventory.scan().listeners
-        let own = try XCTUnwrap(try jobs.status(confirmed.id, listeners: fresh))
-        defer { try? jobs.bootout(own.run) }
+        defer { if let current = try? jobs.status(confirmed.id) { try? jobs.bootout(current.run) } }
+        let own = try await waitForListener(confirmed, in: jobs)
         XCTAssertTrue(own.isRunning)
         XCTAssertEqual(own.listeners.count, 1)
         XCTAssertNil(ProcessIdentity.read(external.pid))

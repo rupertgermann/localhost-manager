@@ -80,8 +80,11 @@ final class AppStore: ObservableObject {
         defer { actions[row.id] = nil }
         message = nil
         let jobs = ManagedJobs(directory: dataDirectory)
-        do { try await jobs.perform(action, row: row, services: catalog.services) }
-        catch { message = "\(row.name): \(error.localizedDescription)" }
+        do {
+            if let warning = try await jobs.perform(action, row: row, services: catalog.services) {
+                message = "\(row.name): \(warning)"
+            }
+        } catch { message = "\(row.name): \(error.localizedDescription)" }
         while refreshing {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
