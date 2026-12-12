@@ -69,6 +69,46 @@ final class DDEVDeployerProviderTests: XCTestCase {
         }
     }
 
+    func testOnlyUnmodifiedReleaseAndBundledManifestsAllowReinstallation() throws {
+        let manifest = config.appendingPathComponent("addon-metadata/typo3-deployer-pull/manifest.yaml")
+        try files.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let current = """
+        name: typo3-deployer-pull
+        repository: ErHaWeb/ddev-typo3-deployer-pull
+        version: v3.0.1
+        install_date: "2026-12-11T21:44:44+01:00"
+        project_files:
+            - providers/typo3-deployer.yaml
+            - typo3-deployer-pull/pull.sh
+            - typo3-deployer-pull/COPYING
+        global_files: []
+        removal_actions: []
+
+        """
+        let legacy = current.replacingOccurrences(of: "v3.0.1", with: "v2.0.1")
+            .replacingOccurrences(of: "providers/typo3-deployer.yaml", with: "providers/deployer.yaml")
+        let bundled = current.replacingOccurrences(of: "ErHaWeb/ddev-typo3-deployer-pull",
+                                                    with: "/Applications/Localhost Manager.app/Contents/Resources/" + DDEVDeployerProvider.resourceName)
+            .replacingOccurrences(of: "version: v3.0.1", with: "version: \"\"")
+        for original in [current, legacy, bundled] {
+            try original.write(to: manifest, atomically: true, encoding: .utf8)
+            XCTAssertNotNil(try DDEVDeployerProvider.installationSource(in: project))
+        }
+        for custom in [
+            current.replacingOccurrences(of: "removal_actions: []", with: "removal_actions:\n    - echo cleanup"),
+            current.replacingOccurrences(of: "global_files: []", with: "global_files: [global/custom]"),
+            legacy.replacingOccurrences(of: "providers/deployer.yaml", with: "providers/custom.yaml"),
+            bundled + "dependencies: [custom]\n",
+            current.replacingOccurrences(of: "v3.0.1", with: "custom-branch")
+        ] {
+            try custom.write(to: manifest, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try DDEVDeployerProvider.installationSource(in: project)) {
+                XCTAssertTrue($0.localizedDescription.contains("manifest.yaml"))
+            }
+            XCTAssertEqual(try Data(contentsOf: manifest), Data(custom.utf8))
+        }
+    }
+
     func testSuccessfulExitWithoutInstalledFilesIsReported() async throws {
         do {
             try await DDEVCLI(executable: "/usr/bin/true").ensureDeployerProvider(in: project)

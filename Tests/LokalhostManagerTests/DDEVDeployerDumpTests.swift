@@ -12,8 +12,9 @@ final class DDEVDeployerDumpTests: XCTestCase {
         try sql.write(to: dump)
         try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: dump.path)
         let project = try DDEVProject(row: ["name": "fixture", "approot": folder.path])
+        let source = try XCTUnwrap(project.deployerDump)
         let destination = folder.appendingPathComponent("saved.sql")
-        try project.saveDeployerDump(to: destination, replacing: nil)
+        try source.save(to: destination, replacing: nil)
         XCTAssertEqual(try Data(contentsOf: destination), sql)
         XCTAssertEqual(try files.attributesOfItem(atPath: destination.path)[.posixPermissions] as? Int, 0o600)
 
@@ -21,14 +22,14 @@ final class DDEVDeployerDumpTests: XCTestCase {
         try oldData.write(to: destination)
         let oldLink = folder.appendingPathComponent("old.sql")
         try files.linkItem(at: destination, to: oldLink)
-        XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replacing: nil))
+        XCTAssertThrowsError(try source.save(to: destination, replacing: nil))
         XCTAssertEqual(try Data(contentsOf: destination), oldData)
-        let confirmed = try XCTUnwrap(ExistingDumpDestination(at: destination))
-        try project.saveDeployerDump(to: destination, replacing: confirmed)
+        let confirmed = try XCTUnwrap(DumpFileIdentity(at: destination))
+        try source.save(to: destination, replacing: confirmed)
         XCTAssertEqual(try Data(contentsOf: destination), sql)
         XCTAssertEqual(try Data(contentsOf: oldLink), oldData)
-        XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replacing: confirmed))
-        XCTAssertThrowsError(try project.saveDeployerDump(to: dump, replacing: ExistingDumpDestination(at: dump)))
+        XCTAssertThrowsError(try source.save(to: destination, replacing: confirmed))
+        XCTAssertThrowsError(try source.save(to: dump, replacing: DumpFileIdentity(at: dump)))
         XCTAssertEqual(try Data(contentsOf: dump), sql)
     }
 
@@ -43,10 +44,11 @@ final class DDEVDeployerDumpTests: XCTestCase {
         let alias = folder.appendingPathComponent("alias", isDirectory: true)
         try files.createSymbolicLink(at: alias, withDestinationURL: downloads)
         let project = try DDEVProject(row: ["name": "fixture", "approot": folder.path])
+        let source = try XCTUnwrap(project.deployerDump)
 
         for parent in [downloads, nested, alias, alias.appendingPathComponent("nested")] {
             let destination = parent.appendingPathComponent("saved.sql")
-            XCTAssertThrowsError(try project.saveDeployerDump(to: destination, replacing: nil)) { error in
+            XCTAssertThrowsError(try source.save(to: destination, replacing: nil)) { error in
                 XCTAssertTrue(error.localizedDescription.contains("outside this project’s .ddev/.downloads"))
             }
             XCTAssertFalse(files.fileExists(atPath: destination.path))

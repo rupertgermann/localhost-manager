@@ -20,7 +20,11 @@ struct DDEVDeployerPullView: View {
     @State private var savingDump = false
     @State private var saveStatus: String?
 
-    private enum Phase: Equatable { case configure, running, finished(Bool) }
+    private enum Phase: Equatable { case configure, running, completed(DeployerDump?), failed }
+
+    private var pull: DDEVDeployerPull {
+        DDEVDeployerPull(project: project, host: host, mode: mode, snapshot: snapshot)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -36,12 +40,12 @@ struct DDEVDeployerPullView: View {
             if let saveStatus { Text(verbatim: saveStatus).font(.callout).textSelection(.enabled) }
             Divider()
             HStack {
-                if phase != .running, let dump = project.deployerDump {
-                    Button("Save Dump As…") { saveDump() }
-                    Button("Show Dump in Finder") { NSWorkspace.shared.activateFileViewerSelecting([dump]) }
+                if case let .completed(dump?) = phase {
+                    if dump.isCurrent { dumpActions(for: dump) }
+                    else { Text("The downloaded dump changed or was removed.") }
                 }
                 Spacer()
-                if phase == .finished(false) {
+                if phase == .failed {
                     Button("Try Again…") { phase = .configure; reloadCount += 1 }
                 }
                 Button(phase == .configure ? "Cancel" : "Close") { dismiss() }
@@ -59,12 +63,15 @@ struct DDEVDeployerPullView: View {
         .alert(mode == .download ? "Download SQL dump?" : "Pull remote data?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button(mode == .download ? "Download" : "Pull", role: mode == .download ? nil : .destructive) {
+                let request = pull
                 phase = .running
                 saveStatus = nil
                 Task {
-                    let success = await store.performDeployerPull(project: project, host: host, mode: mode,
-                                                                  snapshot: mode.importsDatabase && snapshot)
-                    phase = .finished(success)
+                    if let result = await store.performDeployerPull(request) {
+                        phase = .completed(result.dump)
+                    } else {
+                        phase = .failed
+                    }
                 }
             }
         } message: {
@@ -111,6 +118,12 @@ struct DDEVDeployerPullView: View {
                 }
                 Text("Save any existing .ddev/.downloads contents you want to keep. DDEV can clear this folder on every pull.")
                     .font(.callout).foregroundStyle(.secondary)
+                if let dump = project.deployerDump {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Existing SQL dump · Source unknown").font(.callout.bold())
+                        HStack { dumpActions(for: dump) }
+                    }.disabled(savingDump)
+                }
                 if !canPull {
                     Text("A pull requires a running local TYPO3 project and an available DDEV CLI.")
                         .foregroundStyle(.secondary)
@@ -155,7 +168,18 @@ struct DDEVDeployerPullView: View {
         }
     }
 
-    private func saveDump() {
+    @ViewBuilder private func dumpActions(for dump: DeployerDump) -> some View {
+        Button("Save Dump As…") { saveDump(dump) }
+        Button("Show Dump in Finder") {
+            guard dump.isCurrent else {
+                saveStatus = "The SQL dump changed or is no longer available."
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([dump.url])
+        }
+    }
+
+    private func saveDump(_ dump: DeployerDump) {
         let panel = NSSavePanel()
         panel.title = "Save SQL Dump"
         panel.message = "Choose a local folder outside .ddev/.downloads to keep this copy across pulls."
@@ -168,8 +192,8 @@ struct DDEVDeployerPullView: View {
         saveStatus = "Saving dump…"
         Task {
             do {
-                try await Task.detached(priority: .userInitiated) { [project] in
-                    try project.saveDeployerDump(to: destination, replacing: replacement)
+                try await Task.detached(priority: .userInitiated) {
+                    try dump.save(to: destination, replacing: replacement)
                 }.value
                 saveStatus = "Saved dump to " + destination.path
             } catch {
@@ -192,7 +216,7 @@ struct DDEVDeployerPullView: View {
     private var confirmation: String {
         var parts = ["\(mode.rawValue) from “\(host)” via SSH alias “\(project.name)” to \(project.path).", transferEffects]
         if mode.importsDatabase {
-            parts.append(snapshot ? "DDEV will snapshot the local database before importing. The snapshot covers the database only." : "You chose to import without a database snapshot.")
+            parts.append(pull.shouldSnapshot ? "DDEV will snapshot the local database before importing. The snapshot covers the database only." : "You chose to import without a database snapshot.")
         }
         parts.append("The app prepares the bundled provider in this project’s .ddev folder if needed. DDEV may clear previous downloads. Remote data is copied without anonymization.")
         return parts.joined(separator: "\n\n")
@@ -202,9 +226,13 @@ struct DDEVDeployerPullView: View {
         if phase == .running {
             ProgressView("Pulling from \(host)…").controlSize(.small)
         } else {
-            Label(phase == .finished(true) ? "Pull completed" : "Pull failed",
-                  systemImage: phase == .finished(true) ? "checkmark.circle" : "exclamationmark.triangle")
+            Label(phase == .failed ? "Pull failed" : "Pull completed",
+                  systemImage: phase == .failed ? "exclamationmark.triangle" : "checkmark.circle")
                 .font(.headline)
+            if phase == .failed, project.deployerDump != nil {
+                Text("An existing SQL dump remains. Its source is unknown. Choose Try Again… to review it.")
+                    .font(.callout)
+            }
         }
         DDEVOutputText(text: store.output)
     }
@@ -217,7 +245,6 @@ struct DDEVDeployerPullView: View {
         do {
             let list = try await store.cli.deployerHosts(for: project)
             try Task.checkCancellation()
-            guard !list.isEmpty else { throw ManagerError("Add a host under hosts in this project’s .hosts.yml and reload the list.") }
             hosts = list
         } catch {
             guard !Task.isCancelled else { return }
@@ -229,12 +256,12 @@ struct DDEVDeployerPullView: View {
 }
 
 private final class DumpSavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
-    private(set) var replacement: ExistingDumpDestination?
+    private(set) var replacement: DumpFileIdentity?
 
     // AppKit sends this before checking whether it should ask the user to replace the file.
     func panel(_ sender: Any, userEnteredFilename filename: String, confirmed: Bool) -> String? {
         if confirmed, let directory = (sender as? NSSavePanel)?.directoryURL {
-            replacement = ExistingDumpDestination(at: directory.appendingPathComponent(filename))
+            replacement = DumpFileIdentity(at: directory.appendingPathComponent(filename))
         }
         return filename
     }

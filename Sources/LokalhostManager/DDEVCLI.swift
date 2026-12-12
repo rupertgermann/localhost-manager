@@ -176,14 +176,14 @@ struct DDEVCLI {
         return includeExtras ? try await supplements(for: project, details: base) : base
     }
 
-    func validatedDirectory(for project: DDEVProject, requireRunning: Bool = false, requiredType: String? = nil) async throws -> URL {
+    func validatedDirectory(for project: DDEVProject, requireRunning: Bool = false, requireTYPO3: Bool = false) async throws -> URL {
         let projects = try await projects()
         guard let fresh = projects.first(where: { $0.id == project.id }),
               let original = project.directory, fresh.directory == original else {
             throw ManagerError("This DDEV project has moved or is no longer available. Select it again.")
         }
         guard !requireRunning || fresh.isRunning else { throw ManagerError("This DDEV project is no longer running.") }
-        if let requiredType, fresh.type != requiredType { throw ManagerError("This action requires a running \(requiredType.uppercased()) project.") }
+        guard !requireTYPO3 || fresh.isTYPO3 else { throw ManagerError("This action requires a running TYPO3 project.") }
         return try projectDirectory(fresh)
     }
 
@@ -193,6 +193,42 @@ struct DDEVCLI {
             throw ManagerError("The project folder or .ddev/config.yaml is no longer available: " + project.path)
         }
         return directory
+    }
+
+    private func snapshots(for project: DDEVProject, in directory: URL) async throws -> [[String: Any]] {
+        let text = try await run(["snapshot", "--list", "-j"], directory: directory, timeout: 12)
+        let rows = try Self.payload(text, as: [String: Any].self)
+        guard let entries = rows[project.name] else { throw ManagerError("DDEV returned snapshots for a different project.") }
+        if entries is NSNull { return [] }
+        guard let snapshots = entries as? [[String: Any]] else { throw ManagerError("DDEV returned unreadable snapshots.") }
+        return snapshots
+    }
+
+    func createVerifiedSnapshot(for project: DDEVProject, in directory: URL,
+                                onOutput: @escaping @MainActor @Sendable (String) -> Void) async throws -> String {
+        let name = "before-pull-" + UUID().uuidString.lowercased()
+        let success = "Created database snapshot " + name
+        let output = try await run(["snapshot", "--name", name, "-j"], directory: directory) { text in
+            if let message = Self.records(text).last?["msg"] as? String { onOutput(message) }
+        }
+        // A failed snapshot can exit zero and leave a partial file in the list.
+        let records = Self.records(output)
+        guard records.contains(where: { $0["level"] as? String == "info" && $0["msg"] as? String == success }) else {
+            let reason = records.last?["msg"] as? String ?? output
+            throw ManagerError("DDEV did not confirm the database snapshot. Import stopped.\n" + reason)
+        }
+        let entries = try await snapshots(for: project, in: directory)
+        guard entries.contains(where: { entry in
+            guard entry["Name"] as? String == name else { return false }
+            // Newer DDEV versions also list snapshots belonging to sibling worktrees.
+            if let path = entry["Path"], path as? String != name { return false }
+            if let root = entry["SourceRoot"], LocalVolumes().resolveLocalPath(root as? String ?? "") != directory.path { return false }
+            if let size = entry["Size"], (size as? Int ?? 0) <= 0 { return false }
+            return true
+        }) else {
+            throw ManagerError("Could not verify snapshot \(name) in \(project.name). Import stopped.")
+        }
+        return success
     }
 
     func supplements(for project: DDEVProject, details base: DDEVDetails) async throws -> DDEVDetails {
@@ -212,12 +248,7 @@ struct DDEVCLI {
         try Task.checkCancellation()
         if details.hasDatabase && project.status != "unknown" {
             do {
-                let text = try await run(["snapshot", "--list", "-j"], directory: directory, timeout: 12)
-                let rows = try Self.payload(text, as: [String: Any].self)
-                guard rows[project.name] != nil else { throw ManagerError("DDEV returned snapshots for a different project.") }
-                if let snapshots = rows[project.name] as? [[String: Any]] { details.recordSnapshots(snapshots) }
-                else if rows[project.name] is NSNull { details.recordSnapshots([]) }
-                else { throw ManagerError("DDEV returned unreadable snapshots.") }
+                details.recordSnapshots(try await snapshots(for: project, in: directory))
             } catch { details.warnings.append("Snapshots: " + error.localizedDescription) }
         }
         try Task.checkCancellation()

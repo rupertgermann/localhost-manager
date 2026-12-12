@@ -18,15 +18,22 @@ enum DDEVDeployerPullMode: String, CaseIterable {
     }
 }
 
-extension DDEVProject {
-    var supportsDeployerPull: Bool { isRunning && type == "typo3" && directory != nil }
+struct DDEVDeployerPull {
+    let project: DDEVProject
+    let host: String
+    let mode: DDEVDeployerPullMode
+    let snapshot: Bool
+    var shouldSnapshot: Bool { mode.importsDatabase && snapshot }
 
-    var deployerDump: URL? {
-        guard let dump = directory?.appendingPathComponent(".ddev/.downloads/db.sql"),
-              LocalVolumes().resolveLocalPath(dump.path) == dump.path,
-              (try? dump.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
-        return dump
+    struct Result {
+        let output: String
+        let dump: DeployerDump?
     }
+}
+
+extension DDEVProject {
+    var isTYPO3: Bool { type.lowercased() == "typo3" }
+    var supportsDeployerPull: Bool { isRunning && isTYPO3 && directory != nil }
 }
 
 extension DDEVCLI {
@@ -34,7 +41,13 @@ extension DDEVCLI {
         guard project.supportsDeployerPull, DDEVAction.validName(project.name) else {
             throw ManagerError("Select a running local TYPO3 project.")
         }
-        return try await validatedDirectory(for: project, requireRunning: true, requiredType: "typo3")
+        return try await validatedDirectory(for: project, requireRunning: true, requireTYPO3: true)
+    }
+
+    private func validateHost(for pull: DDEVDeployerPull, in directory: URL) async throws {
+        guard try await readDeployerHosts(project: pull.project, directory: directory).contains(pull.host) else {
+            throw ManagerError("The selected environment is no longer available in .hosts.yml. Select it again.")
+        }
     }
 
     func deployerHosts(for project: DDEVProject) async throws -> [String] {
@@ -80,13 +93,13 @@ extension DDEVCLI {
     }
 
     @MainActor
-    func deployerPull(project: DDEVProject, host: String, mode: DDEVDeployerPullMode, snapshot: Bool,
-                      onOutput: @escaping @MainActor @Sendable (String) -> Void) async throws -> String {
+    func deployerPull(_ pull: DDEVDeployerPull,
+                      onOutput: @escaping @MainActor @Sendable (String) -> Void) async throws -> DDEVDeployerPull.Result {
+        let project = pull.project
+        let mode = pull.mode
         let directory = try await deployerDirectory(for: project)
         try await checkDeployerVersion()
-        guard try await readDeployerHosts(project: project, directory: directory).contains(host) else {
-            throw ManagerError("The selected environment is no longer available in .hosts.yml. Select it again.")
-        }
+        try await validateHost(for: pull, in: directory)
         var log = ""
         func step(_ title: String, _ operation: (@escaping @MainActor @Sendable (String) -> Void) async throws -> String) async throws {
             let prefix = log.isEmpty ? title : log + "\n\n" + title
@@ -103,20 +116,27 @@ extension DDEVCLI {
             try await ensureDeployerProvider(in: directory, onOutput: update)
             return "Provider ready."
         }
-        if snapshot && mode.importsDatabase {
+        if pull.shouldSnapshot {
             try await step("Creating a database snapshot") { update in
                 let current = try await deployerDirectory(for: project)
-                return try await run(["snapshot"], directory: current, onOutput: update)
+                return try await createVerifiedSnapshot(for: project, in: current, onOutput: update)
             }
         }
-        try await step("Pulling from " + host) { update in
+        var downloadedDump: DeployerDump?
+        try await step("Pulling from " + pull.host) { update in
             // Installation and a large snapshot can take time. Recheck the target before replacing data.
             let current = try await deployerDirectory(for: project)
-            guard try await readDeployerHosts(project: project, directory: current).contains(host) else {
-                throw ManagerError("The selected environment is no longer available in .hosts.yml. Select it again.")
-            }
+            try await validateHost(for: pull, in: current)
+            let previous = mode == .download ? project.deployerDump : nil
             do {
-                return try await run(mode.arguments(host: host), directory: current, onOutput: update)
+                let output = try await run(mode.arguments(host: pull.host), directory: current, onOutput: update)
+                if mode == .download {
+                    guard let dump = project.deployerDump, dump.identity != previous?.identity else {
+                        throw ManagerError("DDEV did not create a new, nonempty SQL dump at .ddev/.downloads/db.sql.")
+                    }
+                    downloadedDump = dump
+                }
+                return output
             } catch {
                 var message = error.localizedDescription
                 if mode.importsDatabase { message += "\nIf import started, the local database may have changed." }
@@ -124,12 +144,7 @@ extension DDEVCLI {
                 throw ManagerError(message)
             }
         }
-        if mode == .download {
-            guard let dump = project.deployerDump else {
-                throw ManagerError(log + "\nDDEV finished, but the expected SQL dump is missing from .ddev/.downloads/db.sql.")
-            }
-            log += "\nSQL dump: " + dump.path
-        }
-        return log
+        if let downloadedDump { log += "\nSQL dump: " + downloadedDump.url.path }
+        return DDEVDeployerPull.Result(output: log, dump: downloadedDump)
     }
 }

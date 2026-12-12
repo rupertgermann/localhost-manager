@@ -55,6 +55,38 @@ final class DDEVDeployerProvider {
         try exists(url, type: S_IFREG) ? Data(contentsOf: url) : nil
     }
 
+    // DDEV replaces the entire manifest on install. Only accept the generated layout
+    // of known releases, including their exact file list and empty removal actions.
+    private static func isManagedManifest(_ data: Data) -> Bool {
+        guard let text = String(data: data, encoding: .utf8) else { return false }
+        let lines = text.split(whereSeparator: \.isNewline)
+        let installDate = #/install_date: "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})"/#
+        guard lines.count == 10, lines[0] == "name: typo3-deployer-pull",
+              lines[3].wholeMatch(of: installDate) != nil else { return false }
+        let expectedProvider: String
+        if lines[1].lowercased() == "repository: erhaweb/ddev-typo3-deployer-pull" {
+            switch lines[2] {
+            case "version: v1.0.0", "version: v1.0.1", "version: v2.0.0", "version: v2.0.1":
+                expectedProvider = "providers/deployer.yaml"
+            case "version: v3.0.0", "version: v3.0.1":
+                expectedProvider = provider
+            default: return false
+            }
+        } else {
+            guard lines[1].hasPrefix("repository: /"), lines[1].hasSuffix("/" + resourceName),
+                  !lines[1].contains(" #"), lines[2] == "version: \"\"" else { return false }
+            expectedProvider = provider
+        }
+        return lines.dropFirst(4).elementsEqual([
+            "project_files:",
+            "    - \(expectedProvider)",
+            "    - \(helper)",
+            "    - \(license)",
+            "global_files: []",
+            "removal_actions: []"
+        ])
+    }
+
     static func installationSource(in directory: URL) throws -> URL? {
         let config = directory.appendingPathComponent(".ddev")
         guard try exists(config, type: S_IFDIR) else { throw ManagerError("The project's .ddev folder is missing.") }
@@ -87,15 +119,7 @@ final class DDEVDeployerProvider {
         _ = try exists(metadata, type: S_IFDIR)
         _ = try exists(addon, type: S_IFDIR)
         let manifest = addon.appendingPathComponent("manifest.yaml")
-        if let data = try contents(manifest) {
-            // DDEV records a GitHub installation by repository and a local install by source path.
-            let lines = String(decoding: data, as: UTF8.self).components(separatedBy: .newlines)
-            guard lines.contains("name: typo3-deployer-pull"),
-                  lines.contains(where: { $0.lowercased() == "repository: erhaweb/ddev-typo3-deployer-pull" })
-                    || lines.contains(where: { $0.hasPrefix("repository: /") && $0.hasSuffix("/" + resourceName) }) else {
-                throw conflict(manifest)
-            }
-        }
+        if let data = try contents(manifest), !isManagedManifest(data) { throw conflict(manifest) }
         return source
     }
 }

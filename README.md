@@ -45,7 +45,9 @@ Select a running TYPO3 project and choose **Pull from Deployer…**. Select a so
 | Files only | Mirrors the directories in DDEV’s `upload_dirs` (default `fileadmin`). Files missing from the source can be deleted locally. |
 | Download SQL dump | Saves a validated dump to `.ddev/.downloads/db.sql`. Use **Save Dump As…** to keep a private copy elsewhere or **Show Dump in Finder** to locate it. |
 
-Database imports default to taking a local DDEV snapshot first. Back up uploaded files separately. The source data is copied without anonymization. Move dumps you want to keep out of `.ddev/.downloads` before the next pull because DDEV can clear that directory.
+Database imports default to taking a local DDEV snapshot first. The app stops the import unless DDEV confirms the snapshot and lists it in the selected project. Back up uploaded files separately. The source data is copied without anonymization.
+
+DDEV can clear `.ddev/.downloads` on every pull. Before starting, use **Save Dump As…** to keep an existing dump. Its source is unknown. After a download, the app offers only the new file from that successful transfer. If the provider needs reinstalling, the app stops when it finds customized files or an unrecognized add-on manifest.
 
 Open **Project and SSH setup** in the pull window to find the project inventory and your SSH configuration. Every transfer requires DDEV 1.25 or later, rsync on your Mac and a Composer-based TYPO3 project with valid DDEV upload directories. Under `hosts` in the project-root `.hosts.yml`, give each source an absolute `deploy_path` containing Deployer’s `current` link. Set `hostname`, `remote_user` and `port` when needed. Configure the DDEV project name as a working SSH alias for the intended server in `~/.ssh/config`.
 

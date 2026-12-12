@@ -70,7 +70,7 @@ struct DDEVDetailsView: View {
                     }.controlSize(.small)
                 }.disabled(project.directory == nil)
 
-                if project.type.lowercased() == "typo3" {
+                if project.isTYPO3 {
                     section("Remote Data", icon: "arrow.down.to.line") {
                         HStack {
                             Button("Pull from Deployer…", action: showDeployerPull)

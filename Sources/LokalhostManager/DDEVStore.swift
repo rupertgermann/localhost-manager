@@ -117,19 +117,22 @@ final class DDEVStore: ObservableObject {
         }
     }
 
-    @discardableResult
-    func performDeployerPull(project: DDEVProject, host: String, mode: DDEVDeployerPullMode, snapshot: Bool) async -> Bool {
-        await runAction("TYPO3 Deployer Pull · \(project.name) · \(host) · \(mode.rawValue)") { [self] update in
+    func performDeployerPull(_ pull: DDEVDeployerPull) async -> DDEVDeployerPull.Result? {
+        let project = pull.project
+        var result: DDEVDeployerPull.Result?
+        await runAction("TYPO3 Deployer Pull · \(project.name) · \(pull.host) · \(pull.mode.rawValue)") { [self] update in
             guard let selected, selected.id == project.id, selected.directory == project.directory else {
                 throw ManagerError("Select the project again before pulling.")
             }
-            return try await cli.deployerPull(project: project, host: host, mode: mode, snapshot: snapshot, onOutput: update)
+            let completed = try await cli.deployerPull(pull, onOutput: update)
+            result = completed
+            return completed.output
         }
+        return result
     }
 
-    @discardableResult
-    private func runAction(_ title: String, operation: (@escaping @MainActor @Sendable (String) -> Void) async throws -> String) async -> Bool {
-        guard !busy, inventoryAvailable else { return false }
+    private func runAction(_ title: String, operation: (@escaping @MainActor @Sendable (String) -> Void) async throws -> String) async {
+        guard !busy, inventoryAvailable else { return }
         busy = true
         defer { busy = false }
         inventoryRevision += 1
@@ -148,6 +151,5 @@ final class DDEVStore: ObservableObject {
         }
         await reload()
         if let failure { error = failure }
-        return failure == nil
     }
 }
