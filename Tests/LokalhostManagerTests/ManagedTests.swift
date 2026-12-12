@@ -16,6 +16,118 @@ final class ManagedTests: XCTestCase {
         }
     }
 
+    func testManagedLogsStayBoundedWithoutManagerAndKeepFinalOutputAndExitCode() async throws {
+        guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
+            throw XCTSkip("Benötigt launchd.")
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Log Capture \(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = #"""
+        while [ ! -f go ]; do /bin/sleep 0.05; done
+        /usr/bin/perl -e 'for (1..200) { print STDOUT "o" x 65536; print STDERR "e" x 65536 }'
+        printf 'live stdout\n'
+        printf 'live stderr\n' >&2
+        touch ready
+        while [ ! -f finish ]; do /bin/sleep 0.05; done
+        printf 'final stdout\n'
+        printf 'final stderr\n' >&2
+        exit 42
+        """#
+        let service = ServiceRecord(name: "Output", directory: folder.path, startCommand: script)
+        try await ManagedJobs(directory: folder).perform(.start, row: ServiceRow(record: service))
+        defer {
+            let jobs = ManagedJobs(directory: folder)
+            if let run = try? jobs.status(service.id)?.run { try? jobs.bootout(run) }
+        }
+        try Data().write(to: folder.appendingPathComponent("go"))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("ready").path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let reopened = ManagedJobs(directory: folder)
+        let live = try XCTUnwrap(try reopened.status(service.id))
+        XCTAssertTrue(live.isRunning)
+        for stderr in [false, true] {
+            let file = reopened.log(live.run, stderr: stderr)
+            let bytes = try Data(contentsOf: file)
+            XCTAssertLessThanOrEqual(bytes.count, 5 * 1024 * 1024)
+            let tail = stderr ? "live stderr\n" : "live stdout\n"
+            XCTAssertTrue(bytes.suffix(tail.utf8.count).elementsEqual(tail.utf8))
+        }
+        try Data().write(to: folder.appendingPathComponent("finish"))
+        while try reopened.status(service.id)?.isRunning == true, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let state = try XCTUnwrap(try reopened.status(service.id))
+        XCTAssertEqual(state.exitCode, 42)
+        for stderr in [false, true] {
+            let path = reopened.log(state.run, stderr: stderr)
+            let size = try FileManager.default.attributesOfItem(atPath: path.path)[.size] as? NSNumber
+            XCTAssertLessThanOrEqual(try XCTUnwrap(size).intValue, 5 * 1024 * 1024)
+            let tail = stderr ? "live stderr\nfinal stderr\n" : "live stdout\nfinal stdout\n"
+            guard case let .output(output, _) = FileLog.read(path: path.path) else { return XCTFail("Missing output") }
+            XCTAssertTrue(output.hasSuffix(tail))
+            XCTAssertTrue(output.dropLast(tail.count).allSatisfy { $0 == (stderr ? "e" : "o") })
+        }
+    }
+
+    func testManagedRunsKeepThreeCompletedLogsAndPreserveUnownedFiles() async throws {
+        guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
+            throw XCTSkip("Benötigt launchd.")
+        }
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("Log retention \(UUID())")
+        let external = folder.appendingPathComponent("external.log")
+        let service = ServiceRecord(name: "History", directory: folder.path,
+                                    startCommand: "printf '%01024dout' 1; printf '%01024derr' 2 >&2")
+        let jobs = ManagedJobs(directory: folder, logLimit: 256)
+        let legacy = ManagedRun(serviceID: service.id)
+        let legacyLog = jobs.log(legacy, stderr: false)
+        try fm.createDirectory(at: legacyLog.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        defer { if let run = try? jobs.status(service.id)?.run { try? jobs.bootout(run) } }
+        let current = legacyLog.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("current.json")
+        try JSONEncoder().encode(legacy).write(to: current)
+        try Data("legacy".utf8).write(to: legacyLog)
+        try Data("external".utf8).write(to: external)
+        var runs: [ManagedRun] = []
+        for iteration in 0..<7 {
+            try await jobs.perform(.start, row: ServiceRow(record: service))
+            let run = try XCTUnwrap(try jobs.status(service.id)?.run)
+            runs.append(run)
+            let out = jobs.log(run, stderr: false), err = jobs.log(run, stderr: true)
+            XCTAssertTrue(try String(contentsOf: out).hasSuffix("out"))
+            XCTAssertTrue(try String(contentsOf: err).hasSuffix("err"))
+            XCTAssertLessThanOrEqual(try Data(contentsOf: out).count, 256)
+            XCTAssertLessThanOrEqual(try Data(contentsOf: err).count, 256)
+            if iteration == 0 {
+                try fm.removeItem(at: out)
+                try fm.createSymbolicLink(at: out, withDestinationURL: external)
+                try Data("user data".utf8).write(to: err.deletingLastPathComponent().appendingPathComponent("notes"))
+                try Data("[]".utf8).write(to: err.deletingLastPathComponent().appendingPathComponent("ports.json"))
+            } else if iteration == 1 {
+                try fm.removeItem(at: out)
+                try Data("replacement".utf8).write(to: out)
+            }
+        }
+        XCTAssertEqual(try String(contentsOf: legacyLog), "legacy")
+        XCTAssertEqual(try String(contentsOf: external), "external")
+        let first = jobs.log(runs[0], stderr: false)
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: first.path), external.path)
+        XCTAssertEqual(try String(contentsOf: first.deletingLastPathComponent().appendingPathComponent("notes")), "user data")
+        XCTAssertEqual(try String(contentsOf: first.deletingLastPathComponent().appendingPathComponent("ports.json")), "[]")
+        XCTAssertEqual(try String(contentsOf: jobs.log(runs[1], stderr: false)), "replacement")
+        for (index, run) in runs.enumerated() {
+            XCTAssertEqual(fm.fileExists(atPath: jobs.log(run, stderr: true).path), index >= 3)
+            if index >= 2 { XCTAssertEqual(fm.fileExists(atPath: jobs.log(run, stderr: false).path), index >= 3) }
+        }
+        let reopened = ManagedJobs(directory: folder)
+        let last = try XCTUnwrap(try reopened.status(service.id))
+        XCTAssertEqual(last.run.id, runs.last?.id)
+        XCTAssertEqual(last.exitCode, 0)
+    }
+
     func testEnvValuesAreLiteralAndParseErrorsHideSecrets() throws {
         let env = try ManagedEnvironment.parse("# local\nTOKEN='$(echo abc)'\nEMPTY=\nWITH_EQUALS=a=b\n")
         XCTAssertEqual(env, ["TOKEN": "$(echo abc)", "EMPTY": "", "WITH_EQUALS": "a=b"])
@@ -221,8 +333,22 @@ final class ManagedTests: XCTestCase {
         let jobs = ManagedJobs(directory: directory)
         let command = #"exec /usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die; sleep 90'"#
         let original = ServiceRecord(name: "Terminalersatz", directory: directory.path, startCommand: command)
-        try await jobs.perform(.start, row: ServiceRow(record: original))
-        defer { if let current = try? jobs.status(original.id) { try? jobs.bootout(current.run) } }
+        // A standalone launchd listener has no live supervisor between it and launchd.
+        // This is also the on-disk layout produced by older versions of the app.
+        let legacy = ManagedRun(serviceID: original.id)
+        let runDirectory = jobs.log(legacy, stderr: false).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: runDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(legacy).write(to: runDirectory.deletingLastPathComponent().appendingPathComponent("current.json"))
+        let plist = directory.appendingPathComponent("standalone.plist")
+        let config: [String: Any] = ["Label": legacy.label, "ProgramArguments": ["/bin/sh", "-c", command], "RunAtLoad": true]
+        try PropertyListSerialization.data(fromPropertyList: config, format: .xml, options: 0).write(to: plist)
+        let bootstrap = Process()
+        bootstrap.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        bootstrap.arguments = ["bootstrap", "gui/\(getuid())", plist.path]
+        try bootstrap.run()
+        bootstrap.waitUntilExit()
+        XCTAssertEqual(bootstrap.terminationStatus, 0)
+        defer { try? jobs.bootout(legacy) }
         let oldRun = try await waitForListener(original, in: jobs)
         let external = try XCTUnwrap(oldRun.listeners.first)
         let confirmed = ServiceRecord(name: "Übernommen", directory: directory.path, startCommand: command, lastIdentity: external.identity)

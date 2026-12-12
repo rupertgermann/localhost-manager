@@ -5,6 +5,8 @@ struct ManagedRun: Codable {
     let serviceID: UUID
     var id = UUID()
     var identity: ProcessIdentity?
+    // Oldest first. Older versions never enrolled their runs in log retention.
+    var previousLogRuns: [UUID]?
     var label: String { "de.lokalhost-manager.\(serviceID.uuidString).\(id.uuidString)" }
 }
 
@@ -45,8 +47,11 @@ enum ServiceAction: String {
     case restart = "Restarting…"
 }
 
+private final class ManagedJobBundle {}
+
 struct ManagedJobs {
     let directory: URL
+    var logLimit = 5 * 1024 * 1024
     private var domain: String { "gui/\(getuid())" }
     private func folder(_ service: UUID) -> URL {
         directory.appendingPathComponent("runs/\(service.uuidString)", isDirectory: true)
@@ -162,7 +167,7 @@ struct ManagedJobs {
         }
         guard let configuration else { return nil }
         if let state, state.loaded, !state.isRunning { try bootout(state.run) }
-        try launch(service.id, configuration)
+        try launch(service.id, configuration, previous: state?.run)
         return nil
     }
 
@@ -264,24 +269,71 @@ struct ManagedJobs {
             env.merge(try ManagedEnvironment.parse(data)) { _, custom in custom }
         }
 
-        return ["ProgramArguments": ["/bin/sh", "-c", command], "WorkingDirectory": workingDirectory,
+        let bundle = Bundle(for: ManagedJobBundle.self)
+        let app = bundle.bundleURL.pathExtension == "xctest"
+            ? bundle.bundleURL.deletingLastPathComponent().appendingPathComponent("LokalhostManager") : bundle.executableURL
+        guard let app, FileManager.default.isExecutableFile(atPath: app.path) else {
+            throw ManagerError("Could not locate the Localhost Manager executable.")
+        }
+        return ["ProgramArguments": [app.path, Application.captureArgument, String(logLimit), command], "WorkingDirectory": workingDirectory,
                 "EnvironmentVariables": env, "RunAtLoad": false, "KeepAlive": false]
     }
 
-    private func launch(_ service: UUID, _ configuration: [String: Any]) throws {
+    /// Only unlink regular files carrying this run's capture marker. A directory can also
+    /// contain port snapshots or user files, so never remove a run directory recursively.
+    private func removeCapturedLogs(service: UUID, run: UUID) -> Bool {
+        let root = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard root >= 0 else { return false }
+        defer { close(root) }
+        let path = "runs/\(service.uuidString)/\(run.uuidString)"
+        let folder = openat(root, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard folder >= 0 else { return errno == ENOENT || errno == ELOOP || errno == ENOTDIR }
+        defer { close(folder) }
+        let marker = Array(run.uuidString.utf8)
+        var complete = true
+        for name in ["stdout.log", "stderr.log"] {
+            var entry = stat()
+            guard fstatat(folder, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 else {
+                if errno != ENOENT { complete = false }
+                continue
+            }
+            guard entry.st_mode & S_IFMT == S_IFREG else { continue }
+            let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard file >= 0 else { complete = false; continue }
+            defer { close(file) }
+            var value = [UInt8](repeating: 0, count: marker.count)
+            let count = fgetxattr(file, "de.lokalhost-manager.capture-v1", &value, value.count, 0, 0)
+            guard count == marker.count, value == marker else {
+                if count < 0 && errno != ENOATTR && errno != ERANGE { complete = false }
+                continue
+            }
+            if unlinkat(folder, name, 0) != 0 && errno != ENOENT { complete = false }
+        }
+        return complete
+    }
+
+    private func launch(_ service: UUID, _ configuration: [String: Any], previous: ManagedRun?) throws {
         let fm = FileManager.default
         let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-        var run = ManagedRun(serviceID: service)
+        let history = previous.flatMap { run in run.previousLogRuns.map { $0 + [run.id] } } ?? []
+        var run = ManagedRun(serviceID: service, previousLogRuns: history)
         let jobFolder = runFolder(run)
         try fm.createDirectory(at: jobFolder, withIntermediateDirectories: true, attributes: permissions)
         let plist = jobFolder.appendingPathComponent("job.plist")
         var job = configuration
         job["Label"] = run.label
-        job["StandardOutPath"] = log(run, stderr: false).path
-        job["StandardErrorPath"] = log(run, stderr: true).path
+        guard let arguments = job["ProgramArguments"] as? [String] else { throw ManagerError("Missing start command.") }
+        job["ProgramArguments"] = arguments + [jobFolder.path]
         try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: plist, options: .atomic)
         defer { try? fm.removeItem(at: plist) }
         try save(run) // Write the label before launchd can start a process, including on app termination.
+        let expired = history.dropLast(3)
+        if !expired.isEmpty {
+            // Publish the new run first. Interrupted cleanup can safely retry on the next start.
+            let retry = expired.filter { !removeCapturedLogs(service: service, run: $0) }
+            run.previousLogRuns = retry + history.suffix(3)
+            try save(run)
+        }
         let (bootstrap, _) = try launchctl(["bootstrap", domain, plist.path])
         guard bootstrap == 0 else { throw ManagerError("launchd could not load the user job (code \(bootstrap)).") }
         let (kickstart, output) = try launchctl(["kickstart", "-p", "\(domain)/\(run.label)"])
