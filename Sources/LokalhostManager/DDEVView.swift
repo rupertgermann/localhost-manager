@@ -23,6 +23,11 @@ struct DDEVView: View {
         }
     }
 
+    private var confirmationExpired: Bool {
+        guard case let .confirmation(action, project, _) = panel else { return false }
+        return !store.confirmationIsCurrent(action, project: project)
+    }
+
     private var filteredProjects: [DDEVProject] {
         let term = store.filter.trimmingCharacters(in: .whitespacesAndNewlines)
         return store.projects.filter { project in
@@ -69,6 +74,9 @@ struct DDEVView: View {
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
                 await store.refresh()
             }
+        }
+        .onChange(of: confirmationExpired) {
+            if confirmationExpired { panel = nil }
         }
         .sheet(item: $panel) { panel in
             switch panel {
@@ -199,7 +207,7 @@ struct DDEVView: View {
 
     @ViewBuilder private var detail: some View {
         if let project = store.selected {
-            DDEVDetailsView(project: project, details: store.details, loading: store.loadingDetails,
+            DDEVDetailsView(project: project, details: store.details, loading: store.loading || store.loadingDetails,
                             canRun: store.inventoryAvailable && !store.busy,
                             back: { store.select(nil); listFocused = true },
                             perform: { request($0, project: project) },
@@ -264,6 +272,7 @@ struct DDEVView: View {
     }
 
     private func request(_ action: DDEVAction, project: DDEVProject? = nil) {
+        guard store.confirmationIsCurrent(action, project: project) else { return }
         let scope = "This applies to all \(store.projects.count) registered DDEV projects, including any hidden by your filter."
         let message: String
         switch action {
@@ -275,8 +284,8 @@ struct DDEVView: View {
                 explanation += "\n\nThe registered folder is unavailable: " + project.path
             }
             message = explanation
-        case .restore:
-            message = "Replace this project’s database with the snapshot “\(store.details?.latestSnapshotDescription ?? "latest")”?"
+        case .restore(let snapshot):
+            message = "Replace this project’s database with the snapshot “\(store.details?.latestSnapshotDescription ?? snapshot)”?"
         case .updateAddons:
             let updates = store.details?.addons.compactMap { addon in
                 addon.latestVersion.map { "\(addon.repository)  \(addon.version) → \($0)" }
