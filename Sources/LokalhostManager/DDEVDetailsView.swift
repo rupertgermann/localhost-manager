@@ -164,8 +164,8 @@ struct DDEVDetailsView: View {
                 Button("Create Snapshot") { perform(.snapshot) }
                     .disabled(!project.isRunning || !details.hasDatabase)
                 Button("Restore Latest Snapshot…") {
-                    if let name = details.latestSnapshot { perform(.restore(snapshot: name)) }
-                }.disabled(details.latestSnapshot == nil || !details.hasDatabase)
+                    if let snapshot = details.latestSnapshot { perform(.restore(snapshot: snapshot)) }
+                }.disabled(loading || details.latestSnapshot == nil || !details.hasDatabase)
             }
         }.disabled(!canRunHere)
     }
@@ -195,7 +195,7 @@ struct DDEVDetailsView: View {
     }
 
     private func addons(_ details: DDEVDetails) -> some View {
-        let updates = details.addons.filter { $0.latestVersion != nil }
+        let updates = details.addonUpdates
         return section("Add-ons", icon: "puzzlepiece.extension") {
             if details.addons.isEmpty {
                 Text(loading ? "Checking installed add-ons…" : "None installed.").foregroundStyle(.secondary)
@@ -216,7 +216,7 @@ struct DDEVDetailsView: View {
                 Spacer()
                 if !updates.isEmpty {
                     Button("Update Add-ons…") { perform(.updateAddons(names: updates.map(\.repository))) }
-                        .disabled(!canRunHere)
+                        .disabled(loading || !canRunHere)
                 }
             }
         }

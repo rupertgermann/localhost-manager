@@ -10,7 +10,7 @@ final class DDEVDeployerPullTests: XCTestCase {
         init(type: String = "typo3") throws {
             let files = FileManager.default
             directory = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Deployer \(UUID())")
-            try files.createDirectory(at: directory.appendingPathComponent(".ddev"), withIntermediateDirectories: true)
+            try files.createDirectory(at: directory.appendingPathComponent(".ddev/db_snapshots"), withIntermediateDirectories: true)
             let row = ["name": "shop", "type": type, "status": "running", "approot": directory.path]
             project = try DDEVProject(row: row)
             try JSONSerialization.data(withJSONObject: ["raw": [row]]).write(to: directory.appendingPathComponent("inventory"))
@@ -27,7 +27,7 @@ final class DDEVDeployerPullTests: XCTestCase {
             case "$1" in
               list) cat "$FIXTURE/inventory" ;;
               --version) cat "$FIXTURE/version" ;;
-              describe) printf '{"raw":{"name":"shop","approot":"%s"}}\n' "$FIXTURE" ;;
+              describe) printf '{"raw":{"name":"shop","approot":"%s","dbinfo":{}}}\n' "$FIXTURE" ;;
               add-on)
                 case "$2" in
                   get)
@@ -38,6 +38,10 @@ final class DDEVDeployerPullTests: XCTestCase {
                 esac ;;
               snapshot)
                 test . -ef "$FIXTURE"
+                if test "$#" -eq 1 && test "$(cat snapshot-result)" = warning; then
+                  echo 'Failed to snapshot shop: Disk is full' >&2
+                  exit 0
+                fi
                 if test "$2" = --list; then
                   test "$3" = -j
                   cat snapshots
@@ -48,7 +52,9 @@ final class DDEVDeployerPullTests: XCTestCase {
                 if test -f failed-snapshot; then echo 'Disk is full' >&2; exit 1; fi
                 if test -f changed-hosts; then cp changed-hosts hosts; fi
                 printf '{"level":"info","msg":"Creating database snapshot %s"}\n' "$3"
-                printf '{"raw":{"shop":[{"Name":"%s","Path":"%s","SourceRoot":"%s","Size":4096}]}}\n' "$3" "$3" "$FIXTURE" > snapshots
+                archive=".ddev/db_snapshots/$3-mariadb_10.11.zst"
+                printf 'snapshot' > "$archive"
+                printf '{"raw":{"shop":[{"Name":"%s","Path":"%s","SourceRoot":"%s","Size":8}]}}\n' "$3" "$3" "$FIXTURE" > snapshots
                 case "$(cat snapshot-result)" in
                   warning) echo '{"level":"warning","msg":"Failed to snapshot shop: Disk is full"}' >&2; exit 0 ;;
                   skipped) exit 0 ;;
@@ -56,7 +62,19 @@ final class DDEVDeployerPullTests: XCTestCase {
                   old) echo '{"raw":{"shop":[{"Name":"unrelated"}]}}' > snapshots ;;
                   sibling) printf '{"raw":{"shop":[{"Name":"%s","Path":"/other/%s","SourceRoot":"/other"}]}}' "$3" "$3" > snapshots ;;
                   empty) printf '{"raw":{"shop":[{"Name":"%s","Size":0}]}}' "$3" > snapshots ;;
-                  legacy) printf '{"raw":{"shop":[{"Name":"%s"}]}}' "$3" > snapshots ;;
+                  legacy*)
+                    printf '{"raw":{"shop":[{"Name":"%s","Created":"2026-12-01T10:00:00Z"}]}}' "$3" > snapshots
+                    case "$(cat snapshot-result)" in
+                      legacy-empty) : > "$archive" ;;
+                      legacy-missing) mv "$archive" "$archive.unrelated" ;;
+                      legacy-ambiguous) cp "$archive" ".ddev/db_snapshots/$3-postgres_17.gz" ;;
+                      legacy-symlink) mv "$archive" unrelated.zst; ln -s "$FIXTURE/unrelated.zst" "$archive" ;;
+                      legacy-bare) mv "$archive" ".ddev/db_snapshots/$3" ;;
+                      legacy-directory)
+                        mkdir ".ddev/db_snapshots/$3"
+                        mv "$archive" ".ddev/db_snapshots/$3/ibdata1"
+                        echo '10.2' > ".ddev/db_snapshots/$3/db_mariadb_version.txt" ;;
+                    esac ;;
                 esac
                 printf '{"level":"info","msg":"Created database snapshot %s"}\n' "$3" ;;
               pull)
@@ -73,6 +91,7 @@ final class DDEVDeployerPullTests: XCTestCase {
               *) exit 1 ;;
             esac
             """#, to: "ddev")
+            try write(#"{"raw":{"shop":[]}}"#, to: "snapshots")
             try write("success", to: "snapshot-result")
             try write(#"""
             #!/bin/sh
@@ -117,6 +136,44 @@ final class DDEVDeployerPullTests: XCTestCase {
     }
 
     @MainActor
+    func testManualSnapshotRequiresConfirmationAndNonemptyLocalEntryAfterReload() async throws {
+        let fixture = try Fixture(type: "php")
+        defer { fixture.remove() }
+        let store = DDEVStore(cli: fixture.cli)
+        await store.refresh()
+        store.select(fixture.project.id)
+        defer { store.select(nil) }
+
+        func createSnapshot(_ outcome: String) async throws {
+            try fixture.write(outcome, to: "snapshot-result")
+            await store.perform(.snapshot, project: fixture.project)
+            try await waitForDetails(store)
+        }
+
+        for outcome in ["warning", "skipped", "missing", "old", "sibling", "empty", "legacy-empty", "legacy-missing"] {
+            try await createSnapshot(outcome)
+            let error = try XCTUnwrap(store.error, outcome)
+            let expected = ["warning", "skipped"].contains(outcome) ? "did not confirm" : "nonempty local snapshot"
+            XCTAssertTrue(error.contains(expected), error)
+            if outcome == "warning" { XCTAssertTrue(error.contains("Disk is full"), error) }
+            XCTAssertEqual(store.output, "Create Snapshot · shop\n" + error)
+            XCTAssertEqual(store.outputForDisplay, store.output)
+            if outcome == "empty" || outcome.hasPrefix("legacy-") { XCTAssertNil(store.details?.latestSnapshot) }
+            XCTAssertFalse(error.contains("Import"), error)
+        }
+
+        try await createSnapshot("success")
+        XCTAssertNil(store.error, store.output)
+        let snapshot = try XCTUnwrap(store.details?.latestSnapshot)
+        let name = snapshot.name
+        XCTAssertTrue(name.hasPrefix("manual-"), name)
+        XCTAssertEqual(snapshot.description, name + "\n" + snapshot.argument)
+        XCTAssertEqual(store.output, "Create Snapshot · shop\nCreated database snapshot " + name)
+        store.report("Project details unavailable")
+        XCTAssertEqual(store.outputForDisplay, "Project details unavailable\n\n" + store.output)
+    }
+
+    @MainActor
     func testSnapshotRequiresConfirmedCreationAndMatchingLocalEntryEvenOnExitZero() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -125,7 +182,8 @@ final class DDEVDeployerPullTests: XCTestCase {
         store.select(fixture.project.id)
         defer { store.select(nil) }
         let pull = DDEVDeployerPull(project: fixture.project, host: "production", mode: .database, snapshot: true)
-        for outcome in ["warning", "skipped", "missing", "old", "sibling", "empty"] {
+        for outcome in ["warning", "skipped", "missing", "old", "sibling", "empty",
+                        "legacy-empty", "legacy-missing", "legacy-ambiguous", "legacy-symlink", "legacy-bare", "legacy-directory"] {
             try fixture.write(outcome, to: "snapshot-result")
             let result = await store.performDeployerPull(pull)
             XCTAssertNil(result, outcome)

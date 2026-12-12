@@ -109,8 +109,12 @@ struct DDEVDetails {
     let hasDatabase: Bool
     var xdebugEnabled: Bool?
     var addons: [DDEVAddon] = []
-    var latestSnapshot: String?
-    var latestSnapshotDescription: String?
+    var addonUpdates: [(repository: String, installed: String, latest: String)] {
+        addons.compactMap { addon in
+            addon.latestVersion.map { (addon.repository, addon.version, $0) }
+        }
+    }
+    var latestSnapshot: DDEVSnapshot?
     var warnings: [String] = []
 
     init(raw: [String: Any]) {
@@ -177,14 +181,9 @@ struct DDEVDetails {
         }
     }
 
-    mutating func recordSnapshots(_ snapshots: [[String: Any]]) {
-        if let latest = snapshots.first {
-            latestSnapshot = latest["Path"] as? String
-            let label = latest["Label"] as? String ?? latest["Name"] as? String
-            let date = (latest["Created"] as? String).map { String($0.prefix(10)) }
-            latestSnapshotDescription = [label, date].compactMap { $0 }.joined(separator: " · ")
-        }
-        let summary = latestSnapshotDescription.map { "\(snapshots.count) · Latest \($0)" } ?? "None"
-        settings.append(DDEVField(label: "Snapshots", value: summary))
+    mutating func recordSnapshots(_ snapshots: [[String: Any]], in directory: URL) {
+        latestSnapshot = DDEVSnapshot.latest(snapshots, in: directory)
+        let value = snapshots.isEmpty ? "None" : "\(snapshots.count) · Latest \(latestSnapshot?.summary ?? "unavailable")"
+        settings.append(DDEVField(label: "Snapshots", value: value))
     }
 }

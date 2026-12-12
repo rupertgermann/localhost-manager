@@ -42,13 +42,12 @@ final class DDEVLogStream: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var running = false
     private var process: Process?
-    private var tail = Data()
-
     private var connection: Task<Void, Never>?
 
     func start(cli: DDEVCLI, project: DDEVProject) {
         guard !running else { return }
         guard let executable = cli.executable else { status = "DDEV CLI unavailable."; return }
+        process = nil // Discard any final publication from the stopped connection on reconnect.
         running = true
         status = "Connecting to " + project.name + "…"
         connection = Task {
@@ -68,44 +67,67 @@ final class DDEVLogStream: ObservableObject {
         let child = Process(), pipe = Pipe()
         child.executableURL = URL(fileURLWithPath: executable)
         child.currentDirectoryURL = directory
-        child.arguments = ["logs", "-f", "--", project.name]
+        child.arguments = ["logs", "-f", "--tail", "200", "--", project.name]
         child.environment = environment
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = pipe
         child.standardError = pipe
         try child.run()
         process = child
-        tail.removeAll()
-        text = ""
+        if !text.isEmpty { text = "" }
         status = "Streaming web logs…"
 
         Task.detached { [weak self] in
             var readError: String?
             var buffer = [UInt8](repeating: 0, count: 32 * 1024)
             let handle = pipe.fileHandleForReading
+            var input = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let limit = 512 * 1024
+            var tail = Data()
+            var publishAt: TimeInterval?
             while true {
+                // A quiet pipe must flush the current batch even if no more bytes arrive.
+                if let deadline = publishAt {
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    let ready = remaining > 0 ? poll(&input, 1, Int32(ceil(remaining * 1000))) : 0
+                    if ready == 0 {
+                        await self?.publish(String(decoding: tail.suffix(limit), as: UTF8.self), from: child)
+                        publishAt = nil
+                        continue
+                    }
+                    if ready < 0 {
+                        if errno == EINTR { continue }
+                        readError = String(cString: strerror(errno))
+                        break
+                    }
+                }
                 // read(upToCount:) can wait for a full buffer on Darwin pipes.
                 let count = read(handle.fileDescriptor, &buffer, buffer.count)
-                if count > 0 { await self?.append(Data(buffer.prefix(count)), from: child) }
-                else if count == 0 { break }
+                if count > 0 {
+                    tail.append(buffer, count: count)
+                    // Compact in batches instead of copying the whole tail on each read.
+                    if tail.count >= 2 * limit { tail = Data(tail.suffix(limit)) }
+                    if publishAt == nil { publishAt = ProcessInfo.processInfo.systemUptime + 0.1 }
+                } else if count == 0 { break }
                 else if errno != EINTR { readError = String(cString: strerror(errno)); break }
+            }
+            if publishAt != nil {
+                await self?.publish(String(decoding: tail.suffix(limit), as: UTF8.self), from: child)
             }
             child.waitUntilExit()
             await self?.finished(child, error: readError)
         }
     }
 
-    private func append(_ data: Data, from child: Process) {
+    private func publish(_ output: String, from child: Process) {
         guard process === child else { return }
-        tail.append(data)
-        let limit = 512 * 1024
-        if tail.count > limit { tail = Data(tail.suffix(limit)) }
-        text = String(decoding: tail, as: UTF8.self)
+        text = output
     }
 
     private func finished(_ child: Process, error: String?) {
         guard process === child else { return }
         process = nil
+        guard running else { return }
         running = false
         status = error ?? (child.terminationStatus == 0 ? "Log stream ended." : "DDEV exited with status \(child.terminationStatus).")
     }
@@ -114,7 +136,7 @@ final class DDEVLogStream: ObservableObject {
         connection?.cancel()
         connection = nil
         if let child = process, child.isRunning { kill(child.processIdentifier, SIGKILL) }
-        process = nil
+        // The reader can publish the final batch on EOF until a new connection starts.
         running = false
         status = "Log stream stopped."
     }

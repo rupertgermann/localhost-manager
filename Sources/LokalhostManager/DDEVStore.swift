@@ -14,6 +14,7 @@ final class DDEVStore: ObservableObject {
     @Published private(set) var inventoryAvailable = false
     @Published private(set) var error: String?
     @Published private(set) var output = ""
+    private var selectionRevision = 0
     private var inventoryRevision = 0
     private var detailTask: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
@@ -25,6 +26,7 @@ final class DDEVStore: ObservableObject {
 
     func select(_ id: String?) {
         guard id != selectedID else { return }
+        selectionRevision += 1
         selectedID = id
         details = nil
         if inventoryAvailable { error = projects.compactMap(\.inventoryWarning).first }
@@ -59,6 +61,7 @@ final class DDEVStore: ObservableObject {
         } catch {
             guard revision == inventoryRevision, !Task.isCancelled else { return }
             inventoryAvailable = false
+            details = nil
             sharedHealth = []
             detailTask?.cancel()
             loadingDetails = false
@@ -84,15 +87,36 @@ final class DDEVStore: ObservableObject {
                 self?.loadingDetails = false
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                self.details = nil
                 self.loadingDetails = false
-                self.error = error.localizedDescription
+                self.error = [self.error, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
             }
         }
     }
 
     func report(_ message: String) { error = message }
 
+    var outputForDisplay: String {
+        guard let error, !error.isEmpty, !output.contains(error) else { return output }
+        return output.isEmpty ? error : error + "\n\n" + output
+    }
+
+    // A confirmation can outlive the details that supplied its arguments.
+    func confirmationIsCurrent(_ action: DDEVAction, project: DDEVProject?) -> Bool {
+        let ready = inventoryAvailable && !loading && !loadingDetails && project != nil && project == selected
+        switch action {
+        case .restore(let snapshot):
+            return ready && details?.hasDatabase == true && details?.latestSnapshot == snapshot
+        case .updateAddons(let names):
+            return ready && !names.isEmpty && details?.addonUpdates.map(\.repository) == names
+        default:
+            return true
+        }
+    }
+
     func perform(_ action: DDEVAction, project: DDEVProject?) async {
+        guard confirmationIsCurrent(action, project: project) else { return }
+        let confirmedSelection = selectionRevision
         let title = [action.title, project?.name].compactMap { $0 }.joined(separator: " · ")
         await runAction(title) { [cli] update in
             let directory: URL?
@@ -109,8 +133,20 @@ final class DDEVStore: ObservableObject {
             } else if let project {
                 directory = try await cli.validatedDirectory(for: project, requireRunning: action == .snapshot)
             } else { throw ManagerError("Select a DDEV project first.") }
+            if action == .snapshot, let project, let directory {
+                return try await cli.createVerifiedSnapshot(for: project, in: directory, beforePull: false, onOutput: update)
+            }
             if case let .xdebug(enabled) = action, let project {
                 return try await cli.setXdebug(enabled, for: project, onOutput: update)
+            }
+            if case let .restore(confirmed) = action, let project, let directory {
+                let latest = try await cli.latestSnapshot(for: project, in: directory)
+                guard latest == confirmed, self.selectionRevision == confirmedSelection else {
+                    throw ManagerError("The snapshot changed or is no longer available. Review the latest snapshot and try again.")
+                }
+            }
+            guard self.confirmationIsCurrent(action, project: project) else {
+                throw ManagerError("The selected DDEV project changed. Review its details and try again.")
             }
             let arguments = try action.arguments(projectName: project?.name)
             return try await cli.run(arguments, directory: directory, onOutput: update)

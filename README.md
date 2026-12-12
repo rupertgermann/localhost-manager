@@ -21,6 +21,7 @@ Localhost Manager requires macOS 14 Sonoma or later and runs on Apple Silicon an
 - Click an address to open it in your browser. The app uses HTTP by default and HTTPS for port 443. Save a full web address on the service to use a different scheme or path.
 - Click a local working directory to open it in Finder. Docker working directories can open in Finder when a bind mount maps them to a local folder.
 - Add a working directory and **Start command** in **Edit** to let the app start and restart a native service. Jobs run under your macOS account and keep running when you quit the app. **Logs** shows captured output for managed jobs or a log file you specify for an external process.
+- Each new managed run keeps up to 5 MiB each of stdout and stderr. When a file fills up, the oldest output is discarded. This continues while the app is closed. Starting a run keeps the current logs and the three most recent previous runs for that service. Logs from before this feature and log files selected for external services are left in place.
 - Run Docker locally to see containers, published ports, and logs. You can start, stop, or restart containers independently. The app connects to a local Docker daemon via a Unix socket.
 - Click the sun or moon in the title bar next to **Show DDEV instances** to switch between light and dark mode. The choice applies to both views and is remembered when you reopen the app.
 
@@ -46,6 +47,8 @@ Select a running TYPO3 project and choose **Pull from Deployer…**. Select a so
 | Download SQL dump | Saves a validated dump to `.ddev/.downloads/db.sql`. Use **Save Dump As…** to keep a private copy elsewhere or **Show Dump in Finder** to locate it. |
 
 Database imports default to taking a local DDEV snapshot first. The app stops the import unless DDEV confirms the snapshot and lists it in the selected project. Back up uploaded files separately. The source data is copied without anonymization.
+
+Localhost Manager includes a local patch to the v3.0.1 provider. Before mirroring any files, it checks that each upload folder resolves to a separate directory inside the project. It protects `.git` and `.ddev`, including when either points into an upload folder. It rejects duplicate or nested targets, including aliases through symlinks or differences in capitalization on case-insensitive volumes. All source folders must exist.
 
 DDEV can clear `.ddev/.downloads` on every pull. Before starting, use **Save Dump As…** to keep an existing dump. Its source is unknown. After a download, the app offers only the new file from that successful transfer. If the provider needs reinstalling, the app stops when it finds customized files or an unrecognized add-on manifest.
 

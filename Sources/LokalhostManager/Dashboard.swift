@@ -297,12 +297,8 @@ private struct LocalServicesDashboard: View {
                     }
                 } else { Text("—").foregroundStyle(.secondary) }
             }.frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
-            let targets = (store.inventory.visibility == .unavailable ? [] : row.record?.webTargets ?? []).filter { WebTarget.accepts($0, on: row.bindings) }
-            if targets.count == 1 {
-                Button("Open") { open(targets[0]) }
-            } else if targets.count > 1 {
-                Menu("Open") { ForEach(targets, id: \.self) { url in Button(url.absoluteString) { open(url) } } }.fixedSize()
-            }
+            let saved = store.inventory.visibility == .unavailable ? [] : row.record?.webTargets ?? []
+            OpenWebTargets(targets: saved.filter { WebTarget.accepts($0, on: row.bindings) })
             Group {
                 if running { Button("Stop") { Task { await store.perform(.stop, row: row) } } }
                 if row.record?.startCommand != nil {
@@ -314,17 +310,33 @@ private struct LocalServicesDashboard: View {
                 }
             }.disabled(action != nil || error != nil || !store.ready || row.controlError != nil || store.inventory.visibility != .current)
                 .help(row.controlError ?? "")
-            if let state = row.managed, state.isRunning || row.listener == nil {
-                ManagedLogsButton(name: row.name, run: state.run)
-            } else {
-                ExternalServiceActions(row: row)
-            }
+            NativeLogsButton(row: row)
             Button("Edit") { editing = row }.disabled(!store.ready || action != nil)
+        }
+    }
+}
+
+struct OpenWebTargets: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.openURL) private var openURL
+    let targets: [URL]
+
+    var body: some View {
+        if targets.count == 1, let target = targets.first {
+            Button("Open") { open(target) }
+        } else if targets.count > 1 {
+            Menu("Open") {
+                ForEach(targets, id: \.self) { target in
+                    Button(target.absoluteString) { open(target) }
+                }
+            }.fixedSize()
         }
     }
 
     private func open(_ url: URL) {
-        if !NSWorkspace.shared.open(url) { store.message = "Could not open the web address." }
+        openURL(url) { accepted in
+            if !accepted { store.message = "Could not open the web address." }
+        }
     }
 }
 

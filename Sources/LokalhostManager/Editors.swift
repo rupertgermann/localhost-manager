@@ -15,6 +15,7 @@ struct ProjectEditor: View {
             TextField("Name", text: $name)
             HStack {
                 TextField("Folder", text: $directory)
+                    .onChange(of: directory) { error = "" }
                 Button("Choose…") {
                     let panel = NSOpenPanel()
                     panel.canChooseDirectories = true
@@ -22,34 +23,27 @@ struct ProjectEditor: View {
                     if panel.runModal() == .OK, let url = panel.url { directory = url.path }
                 }
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if !error.isEmpty {
+                Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Create") { Task { await create() } }.keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || directory.isEmpty || saving)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || directory.isEmpty)
             }
         }.textFieldStyle(.roundedBorder).padding(24).frame(width: 460)
+            .disabled(saving || store.saving)
     }
 
     private func create() async {
         guard !saving else { return }
         saving = true
         defer { saving = false }
-        let path = (directory as NSString).expandingTildeInPath
         do {
-            let folder = try await Task.detached {
-                guard let localPath = LocalVolumes().resolveLocalPath(path) else {
-                    throw ManagerError("Choose a project folder on a local filesystem.")
-                }
-                var isDirectory: ObjCBool = false
-                guard localPath.hasPrefix("/"), FileManager.default.fileExists(atPath: localPath, isDirectory: &isDirectory), isDirectory.boolValue else {
-                    throw ManagerError("Choose an existing project folder.")
-                }
-                return localPath
+            let next = try await Task.detached { [catalog = store.catalog, name, directory] in
+                try catalog.addingProject(name: name, directory: directory)
             }.value
-            var next = store.catalog
-            next.projects.append(Project(name: name.trimmingCharacters(in: .whitespacesAndNewlines), directory: folder))
             try await store.save(next)
             dismiss()
         } catch { self.error = error.localizedDescription }

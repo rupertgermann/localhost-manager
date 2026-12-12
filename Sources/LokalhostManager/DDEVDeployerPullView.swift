@@ -256,12 +256,12 @@ struct DDEVDeployerPullView: View {
 }
 
 private final class DumpSavePanelDelegate: NSObject, NSOpenSavePanelDelegate {
-    private(set) var replacement: DumpFileIdentity?
+    private(set) var replacement: DumpFileVersion?
 
     // AppKit sends this before checking whether it should ask the user to replace the file.
     func panel(_ sender: Any, userEnteredFilename filename: String, confirmed: Bool) -> String? {
         if confirmed, let directory = (sender as? NSSavePanel)?.directoryURL {
-            replacement = DumpFileIdentity(at: directory.appendingPathComponent(filename))
+            replacement = DumpFileVersion(at: directory.appendingPathComponent(filename))
         }
         return filename
     }

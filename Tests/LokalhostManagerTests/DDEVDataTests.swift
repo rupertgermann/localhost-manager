@@ -33,11 +33,88 @@ final class DDEVDataTests: XCTestCase {
         XCTAssertEqual(disabled.services[0].url?.absoluteString, "http://127.0.0.2:30001")
     }
 
-    func testNewestSnapshotIsExactTargetAndRegistryCannotOfferAnOlderRelease() {
+    func testRestoreUsesTheDisplayedSnapshotAcrossDDEVVersions() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: folder) }
+        let config = folder.appendingPathComponent(".ddev/config.yaml")
+        try files.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "name: shop\n".write(to: config, atomically: true, encoding: .utf8)
+        let ddev = folder.appendingPathComponent("ddev")
+        try #"""
+        #!/bin/sh
+        case "$1 $2" in
+          "describe -j") printf '{"raw":{"name":"shop","approot":"%s","dbinfo":{}}}\n' "$PWD" ;;
+          "snapshot --list") cat snapshots.json ;;
+          "snapshot restore") printf '%s\n' "$@" ;;
+          "add-on list") echo '{"raw":[]}' ;;
+          *) exit 1 ;;
+        esac
+        """#.write(to: ddev, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ddev.path)
+        let project = try DDEVProject(row: ["name": "shop", "status": "stopped", "approot": folder.path])
+        let cli = DDEVCLI(executable: ddev.path)
+        func archive(in root: URL) throws -> String {
+            let archive = root.appendingPathComponent(".ddev/db_snapshots/one-mariadb_10.11.gz")
+            try files.createDirectory(at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("snapshot".utf8).write(to: archive)
+            return archive.path
+        }
+        let local = try archive(in: XCTUnwrap(project.directory))
+        let path = try archive(in: folder.appendingPathComponent("other worktree"))
+        let secondPath = try archive(in: folder.appendingPathComponent("another worktree"))
+        let historical = folder.appendingPathComponent(".ddev/db_snapshots/historical")
+        try files.createDirectory(at: historical, withIntermediateDirectories: false)
+        try Data("10.2".utf8).write(to: historical.appendingPathComponent("db_mariadb_version.txt"))
+        try Data("snapshot".utf8).write(to: historical.appendingPathComponent("ibdata1"))
+        let created = "2026-12-01T10:00:00Z"
+        let label = "Release backup"
+        let first = ["Path": path, "Name": "one", "Label": label, "Created": created]
+        let second = ["Path": secondPath, "Name": "one", "Label": label, "Created": created]
+        for (entries, label, target) in [
+            ([["Name": "one", "Created": created], ["Name": "older"]], "one", "one"),
+            ([["Name": "historical", "Created": created], ["Name": "older"]], "historical", "historical"),
+            ([first, second], label, path), ([second, first], label, secondPath),
+            ([["Path": "one", "Name": "one", "Created": created], first], "one", local),
+            ([["Path": path, "Name": "one", "Created": created], ["Name": "older"]], path, path)
+        ] {
+            let response = ["raw": ["shop": entries]]
+            try JSONSerialization.data(withJSONObject: response).write(to: folder.appendingPathComponent("snapshots.json"))
+            let details = try await cli.details(for: project)
+            XCTAssertTrue(try XCTUnwrap(details.latestSnapshot?.description).contains(target))
+            XCTAssertEqual(details.settings.first { $0.label == "Snapshots" }?.value, "2 · Latest \(label) · 2026-12-01")
+            let action = DDEVAction.restore(snapshot: try XCTUnwrap(details.latestSnapshot))
+            let arguments = try await cli.run(action.arguments(projectName: project.name), directory: folder)
+            XCTAssertEqual(arguments, "snapshot\nrestore\n--\n\(target)")
+        }
+        try files.createSymbolicLink(at: historical.appendingPathComponent("linked"), withDestinationURL: URL(fileURLWithPath: local))
         var details = DDEVDetails(raw: [:])
-        details.recordSnapshots([["Path": "/other/.ddev/db_snapshots/one.gz", "Label": "one (other worktree)", "Created": "2026-12-01T10:00:00Z"]])
-        XCTAssertEqual(details.latestSnapshot, "/other/.ddev/db_snapshots/one.gz")
-        XCTAssertEqual(details.latestSnapshotDescription, "one (other worktree) · 2026-12-01")
+        details.recordSnapshots([["Name": "historical", "Created": created]], in: try XCTUnwrap(project.directory))
+        XCTAssertNil(details.latestSnapshot)
+    }
+
+    func testRestoreRejectsAnInvalidOrAmbiguousLatestSnapshot() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let archives = folder.appendingPathComponent(".ddev/db_snapshots")
+        try files.createDirectory(at: archives, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        for name in ["shop", "duplicate"] {
+            try Data("snapshot".utf8).write(to: archives.appendingPathComponent(name + "-mysql_8.gz"))
+        }
+        let invalid: [[String: Any]] = [
+            ["Label": "no target"], ["Name": ""], ["Name": "  "], ["Name": "bad\0name"],
+            ["Name": "../other"], ["Name": "duplicate"], ["Path": "", "Name": "shop"],
+            ["Path": "bad\0path", "Name": "shop"], ["Path": NSNull(), "Name": "shop"]
+        ]
+        for latest in invalid {
+            var details = DDEVDetails(raw: [:])
+            details.recordSnapshots([latest, ["Name": "duplicate"]], in: folder)
+            XCTAssertNil(details.latestSnapshot, "\(latest)")
+        }
+    }
+
+    func testRegistryCannotOfferAnOlderRelease() {
         var addon = DDEVAddon(name: "Redis", version: "v2.10.0", repository: "ddev/ddev-redis")
         addon.checkRelease("v2.9.4")
         XCTAssertNil(addon.latestVersion)
