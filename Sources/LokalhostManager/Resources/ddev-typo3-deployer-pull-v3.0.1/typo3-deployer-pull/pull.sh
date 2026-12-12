@@ -2,6 +2,7 @@
 #ddev-generated
 # SPDX-FileCopyrightText: 2026 Eric Harrer
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Modified by Localhost Manager on 2026-12-12: check upload targets by filesystem identity.
 
 set -euo pipefail
 
@@ -151,22 +152,32 @@ explain_status_255() {
         "See the error output above. If SSH failed, check the network, host key and authentication." >&2
 }
 
-resolve_upload_directory() (
-    cd -P -- "$project_root/$1" 2>/dev/null \
-        || die "$1 does not exist. Run ddev restart or create the directory."
-    [[ "$PWD/" == "$project_root/"?* ]] \
-        || die "$1 must resolve to a directory inside the project, but resolves to $PWD."
-    case "$PWD/" in
-        "$project_root/.git/"*|"$project_root/.ddev/"*)
-            die "Upload directory '$1' resolves to protected project metadata: $PWD." ;;
-    esac
-    printf '%s\n' "$PWD"
-)
+# Run in a subshell so rsync can use the checked directory directly.
+enter_upload_directory() {
+    local index=$1 path=${upload_directories[$1]} ancestor=. other
+    cd -P -- "$project_root/$path" 2>/dev/null \
+        || die "$path does not exist. Run ddev restart or create the directory."
+    [[ ! . -ef "$project_root" ]] || die "Upload directory '$path' resolves to the project root."
+    # Walk physical parents. On case-insensitive volumes even cd -P can preserve aliases.
+    while [[ ! "$ancestor" -ef "$project_root" ]]; do
+        [[ -d "$ancestor" && ! "$ancestor" -ef / ]] \
+            || die "$path must resolve to a directory inside the project, but resolves to $PWD."
+        if [[ "$ancestor" -ef "$project_root/.git" || "$ancestor" -ef "$project_root/.ddev" ]]; then
+            die "Upload directory '$path' resolves to protected project metadata: $PWD."
+        fi
+        for other in "${!upload_directories[@]}"; do
+            if [[ "$other" != "$index" && "$ancestor" -ef "$project_root/${upload_directories[$other]}" ]]; then
+                die "Upload directories overlap: $path and ${upload_directories[$other]}."
+            fi
+        done
+        ancestor+=/..
+    done
+}
 
 # DDEV lists the effective upload_dirs as container paths in DDEV_FILES_DIRS.
 read_upload_directories() {
-    local path resolved previous
-    local -a paths destinations=()
+    local path index
+    local -a paths
     [[ -n "${DDEV_FILES_DIRS:-}" ]] || die "DDEV lists no upload directory. Check upload_dirs in .ddev/config.yaml and its overrides, then run ddev restart."
     IFS=, read -r -a paths <<< "$DDEV_FILES_DIRS"
     upload_directories=()
@@ -184,13 +195,11 @@ read_upload_directories() {
             .git/*|.ddev/*) die "Upload directory '$path' points to protected project metadata." ;;
         esac
         check_remote_path "$path"
-        resolved=$(resolve_upload_directory "$path") || exit 1
-        for previous in ${destinations[@]+"${destinations[@]}"}; do
-            [[ "$resolved/" != "$previous/"* && "$previous/" != "$resolved/"* ]] \
-                || die "Upload directories overlap: $resolved and $previous."
-        done
         upload_directories+=("$path")
-        destinations+=("$resolved")
+    done
+    # Compare each destination with all others so nesting is caught in either order.
+    for index in "${!upload_directories[@]}"; do
+        (enter_upload_directory "$index")
     done
 }
 
@@ -297,9 +306,8 @@ report_rsync_errors() {
 mirror_upload_directory() (
     local destination error_log status keep_error_log=0 has_encoding_errors=0 started=$SECONDS
     local completed=$2 total=$3 documentation='https://github.com/ErHaWeb/ddev-typo3-deployer-pull#troubleshooting'
-    # Assign first: a failed substitution inside cd would leave cd at "".
-    destination=$(resolve_upload_directory "$1") || exit 1
-    cd -P -- "$destination"
+    enter_upload_directory "$completed"
+    destination=$PWD
     # Capture stderr once per transfer; leave stdout and the exit status intact.
     error_log=$(mktemp "${TMPDIR:-/tmp}/typo3-deployer-rsync.XXXXXXXX") \
         || die "Could not create a temporary rsync error log. No files have been mirrored in this directory."
@@ -413,11 +421,9 @@ case "${1:-}" in
             exit 0
         fi
         check_remote_upload_directories
-        completed=0
         total=${#upload_directories[@]}
-        for directory in ${upload_directories[@]+"${upload_directories[@]}"}; do
-            mirror_upload_directory "$directory" "$completed" "$total"
-            completed=$((completed + 1))
+        for index in "${!upload_directories[@]}"; do
+            mirror_upload_directory "${upload_directories[$index]}" "$index" "$total"
         done
         ;;
     *)

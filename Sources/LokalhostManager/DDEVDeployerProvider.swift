@@ -22,13 +22,14 @@ final class DDEVDeployerProvider {
         return source
     }
 
-    // Only the released v1/v2 files may be replaced during the upstream provider rename.
+    // Only known upstream files may be replaced when renaming the provider or updating the helper.
     private static let legacyProviderHash = "6f6cc1d04df4ff181d73237c6ba300338ca42ebecc916f76535b316ebcef8079"
     private static let legacyHelperHashes: Set<String> = [
         "10a6311432e0a3c61b032dd6404333c6beb800673f42205c41ad4f1b37867512",
         "22c469f4114e93062266afedb04a752e85101b1df879c9eb2bf11a12e7c43296",
         "48a7fb5aa3e5ec3d67bc5c79dde2eb48cf8313a9076946fb903d3779324d4b4c",
-        "693c7861002d64aea2f3bd55d0c3d9bab88d679fa9f78e408ab03122ba492cd8"
+        "693c7861002d64aea2f3bd55d0c3d9bab88d679fa9f78e408ab03122ba492cd8",
+        "a5cb67323eddca96e12bb5363e2e5f9d208aa5470a3d72b63619e56342c11660" // Unpatched v3.0.1
     ]
 
     private static func digest(_ data: Data) -> String {
