@@ -37,6 +37,8 @@ Use the project buttons and **Project Actions** to start, stop, restart or delet
 
 #### Pull a TYPO3 database or uploads from Deployer
 
+This feature uses [TYPO3 Deployer Pull for DDEV](https://github.com/ErHaWeb/ddev-typo3-deployer-pull) by [Eric Harrer](https://github.com/ErHaWeb).
+
 Select a running TYPO3 project and choose **Pull from Deployer…**. Select a source from the project’s `.hosts.yml`, choose a transfer, then click **Review Pull…**. Check the source, SSH alias and local target before confirming. The app prepares the included provider in the project’s `.ddev` folder on first use. Provider installation works offline and takes effect immediately.
 
 | Transfer | Effect on the local project |
