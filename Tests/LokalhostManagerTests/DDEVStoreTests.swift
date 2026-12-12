@@ -21,7 +21,8 @@ final class DDEVStoreTests: XCTestCase {
         defer { store.select(nil) }
         let shop = try XCTUnwrap(store.selected)
         try await waitForDetails(store)
-        XCTAssertEqual(store.details?.latestSnapshot, "A")
+        let snapshotA = try XCTUnwrap(store.details?.latestSnapshot)
+        XCTAssertEqual(snapshotA.argument, "A")
         XCTAssertEqual(store.details?.addons.first?.latestVersion, "v2")
 
         try fixture.setResponse("failure")
@@ -32,7 +33,7 @@ final class DDEVStoreTests: XCTestCase {
         XCTAssertNil(store.details)
         XCTAssertEqual(store.error, "Could not describe shop")
 
-        await store.perform(.restore(snapshot: "A"), project: shop)
+        await store.perform(.restore(snapshot: snapshotA), project: shop)
         await store.perform(.updateAddons(names: ["org/A"]), project: shop)
         XCTAssertEqual(try fixture.commands, [])
         XCTAssertEqual(store.error, "Could not describe shop")
@@ -40,12 +41,13 @@ final class DDEVStoreTests: XCTestCase {
         try fixture.setResponse("B")
         await store.refresh()
         try await waitForDetails(store)
-        XCTAssertEqual(store.details?.latestSnapshot, "B")
+        let snapshotB = try XCTUnwrap(store.details?.latestSnapshot)
+        XCTAssertEqual(snapshotB.argument, "B")
         XCTAssertEqual(store.details?.addons.first?.repository, "org/B")
         XCTAssertNil(store.error)
-        await store.perform(.restore(snapshot: "A"), project: shop)
+        await store.perform(.restore(snapshot: snapshotA), project: shop)
         await store.perform(.updateAddons(names: ["org/A"]), project: shop)
-        await store.perform(.restore(snapshot: "B"), project: shop)
+        await store.perform(.restore(snapshot: snapshotB), project: shop)
         try await waitForDetails(store)
         await store.perform(.updateAddons(names: ["org/B"]), project: shop)
         XCTAssertEqual(try fixture.commands, ["snapshot restore -- B", "add-on update --yes -- org/B"])
@@ -79,6 +81,7 @@ final class DDEVStoreTests: XCTestCase {
         let shop = try XCTUnwrap(store.selected)
         try await waitForDetails(store)
 
+        let snapshotA = try XCTUnwrap(store.details?.latestSnapshot)
         try fixture.setResponse("waiting")
         await store.refresh()
         let marker = fixture.directory.appendingPathComponent("waiting")
@@ -87,7 +90,7 @@ final class DDEVStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
-        XCTAssertFalse(store.confirmationIsCurrent(.restore(snapshot: "A"), project: shop))
+        XCTAssertFalse(store.confirmationIsCurrent(.restore(snapshot: snapshotA), project: shop))
 
         try fixture.setResponse("A")
         store.select("blog")
@@ -95,9 +98,91 @@ final class DDEVStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedID, "blog")
         XCTAssertEqual(store.details?.primaryURL?.host, "blog.test")
         XCTAssertNil(store.error)
-        XCTAssertEqual(store.details?.latestSnapshot, "A")
-        XCTAssertTrue(store.confirmationIsCurrent(.restore(snapshot: "A"), project: store.selected))
-        await store.perform(.restore(snapshot: "A"), project: shop)
+        let blogSnapshot = try XCTUnwrap(store.details?.latestSnapshot)
+        XCTAssertEqual(blogSnapshot.argument, "A")
+        XCTAssertTrue(store.confirmationIsCurrent(.restore(snapshot: blogSnapshot), project: store.selected))
+        await store.perform(.restore(snapshot: snapshotA), project: shop)
+        XCTAssertEqual(try fixture.commands, [])
+    }
+
+    @MainActor
+    func testRestoreRejectsChangedSnapshotBeforeDispatch() async throws {
+        let fixture = try DetailFixture()
+        defer { fixture.remove() }
+        let root = fixture.directory.appendingPathComponent("shop")
+        let archive = root.appendingPathComponent(".ddev/db_snapshots/A-mariadb_10.11.zst")
+        let sibling = fixture.directory.appendingPathComponent("blog")
+        let siblingArchive = sibling.appendingPathComponent(".ddev/db_snapshots/A-mariadb_10.11.zst")
+        let local: [String: Any] = ["Name": "A", "Path": "A", "SourceRoot": root.path, "Created": "2026-12-01T10:00:00Z", "Size": 8]
+        var other = local
+        other["Path"] = siblingArchive.path
+        other["SourceRoot"] = sibling.path
+        func list(_ entries: [[String: Any]]) throws {
+            try JSONSerialization.data(withJSONObject: ["raw": ["shop": entries]]).write(to: root.appendingPathComponent("snapshots"))
+        }
+        let store = DDEVStore(cli: fixture.cli)
+        defer { store.select(nil) }
+        try list([local, other])
+        await store.refresh()
+        store.select("shop")
+        let shop = try XCTUnwrap(store.selected)
+        for change in ["removed", "replaced", "same-size replacement", "truncated"] {
+            try Data("snapshot".utf8).write(to: archive, options: .atomic)
+            try list([local, other])
+            await store.refresh()
+            try await waitForDetails(store)
+            let confirmed = DDEVAction.restore(snapshot: try XCTUnwrap(store.details?.latestSnapshot))
+            switch change {
+            case "removed":
+                try FileManager.default.removeItem(at: archive)
+                try list([other])
+            case "replaced":
+                var replacement = local
+                replacement["Created"] = "2026-12-01T11:00:00Z"
+                try list([replacement, other])
+            case "same-size replacement":
+                try Data("replaced".utf8).write(to: archive, options: .atomic)
+            default:
+                try Data().write(to: archive)
+            }
+            await store.perform(confirmed, project: shop)
+            XCTAssertEqual(try fixture.commands, [], change)
+            try await waitForDetails(store)
+        }
+        try Data("snapshot".utf8).write(to: archive, options: .atomic)
+        try list([local, other])
+        await store.refresh()
+        try await waitForDetails(store)
+        let valid = DDEVAction.restore(snapshot: try XCTUnwrap(store.details?.latestSnapshot))
+        await store.perform(valid, project: shop)
+        let target = try XCTUnwrap(shop.directory).appendingPathComponent(".ddev/db_snapshots/A-mariadb_10.11.zst")
+        XCTAssertEqual(try fixture.commands, ["snapshot restore -- " + target.path])
+    }
+
+    @MainActor
+    func testSwitchWhileCheckingRestoreInvalidatesConfirmationEvenAfterReturning() async throws {
+        let fixture = try DetailFixture()
+        defer { fixture.remove() }
+        let store = DDEVStore(cli: fixture.cli)
+        await store.refresh()
+        store.select("shop")
+        defer { store.select(nil) }
+        try await waitForDetails(store)
+        let shop = try XCTUnwrap(store.selected)
+        let confirmed = DDEVAction.restore(snapshot: try XCTUnwrap(store.details?.latestSnapshot))
+        try Data().write(to: fixture.directory.appendingPathComponent("block-list"))
+        let action = Task { await store.perform(confirmed, project: shop) }
+        let waiting = fixture.directory.appendingPathComponent("listing")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: waiting.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: waiting.path))
+        store.select("blog")
+        store.select("shop")
+        try await waitForDetails(store)
+        try Data().write(to: fixture.directory.appendingPathComponent("release-list"))
+        await action.value
         XCTAssertEqual(try fixture.commands, [])
     }
 
@@ -110,6 +195,11 @@ final class DDEVStoreTests: XCTestCase {
                 let config = directory.appendingPathComponent("\(name)/.ddev/config.yaml")
                 try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try "name: \(name)".write(to: config, atomically: true, encoding: .utf8)
+                let snapshots = config.deletingLastPathComponent().appendingPathComponent("db_snapshots")
+                try FileManager.default.createDirectory(at: snapshots, withIntermediateDirectories: false)
+                for snapshot in ["A", "B"] {
+                    try Data("snapshot".utf8).write(to: snapshots.appendingPathComponent("\(snapshot)-mariadb_10.11.zst"))
+                }
             }
             let executable = directory.appendingPathComponent("ddev")
             try #"""
@@ -123,7 +213,13 @@ final class DDEVStoreTests: XCTestCase {
                 if test "$response" = waiting; then touch "$FIXTURE/waiting"; exec /bin/sleep 15; fi
                 name=$(basename "$PWD")
                 printf '{"raw":{"name":"%s","approot":"%s","dbinfo":{},"primary_url":"https://%s.test"}}\n' "$name" "$PWD" "$name" ;;
-              "snapshot --list") printf '{"raw":{"%s":[{"Name":"%s"}]}}\n' "$(basename "$PWD")" "$response" ;;
+              "snapshot --list")
+                if test -f "$FIXTURE/block-list"; then
+                  mv "$FIXTURE/block-list" "$FIXTURE/listing"
+                  while ! test -f "$FIXTURE/release-list"; do sleep 0.02; done
+                fi
+                if test -f snapshots; then cat snapshots
+                else printf '{"raw":{"%s":[{"Name":"%s","Created":"2026-12-01T10:00:00Z"}]}}\n' "$(basename "$PWD")" "$response"; fi ;;
               "add-on list")
                 if test "$3" = --installed; then
                   printf '{"raw":[{"Name":"addon","Version":"v1","Repository":"org/%s"}]}\n' "$response"

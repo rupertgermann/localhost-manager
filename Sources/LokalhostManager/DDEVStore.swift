@@ -14,6 +14,7 @@ final class DDEVStore: ObservableObject {
     @Published private(set) var inventoryAvailable = false
     @Published private(set) var error: String?
     @Published private(set) var output = ""
+    private var selectionRevision = 0
     private var inventoryRevision = 0
     private var detailTask: Task<Void, Never>?
     private var healthTask: Task<Void, Never>?
@@ -25,6 +26,7 @@ final class DDEVStore: ObservableObject {
 
     func select(_ id: String?) {
         guard id != selectedID else { return }
+        selectionRevision += 1
         selectedID = id
         details = nil
         if inventoryAvailable { error = projects.compactMap(\.inventoryWarning).first }
@@ -114,6 +116,7 @@ final class DDEVStore: ObservableObject {
 
     func perform(_ action: DDEVAction, project: DDEVProject?) async {
         guard confirmationIsCurrent(action, project: project) else { return }
+        let confirmedSelection = selectionRevision
         let title = [action.title, project?.name].compactMap { $0 }.joined(separator: " · ")
         await runAction(title) { [cli] update in
             let directory: URL?
@@ -135,6 +138,12 @@ final class DDEVStore: ObservableObject {
             }
             if case let .xdebug(enabled) = action, let project {
                 return try await cli.setXdebug(enabled, for: project, onOutput: update)
+            }
+            if case let .restore(confirmed) = action, let project, let directory {
+                let latest = try await cli.latestSnapshot(for: project, in: directory)
+                guard latest == confirmed, self.selectionRevision == confirmedSelection else {
+                    throw ManagerError("The snapshot changed or is no longer available. Review the latest snapshot and try again.")
+                }
             }
             guard self.confirmationIsCurrent(action, project: project) else {
                 throw ManagerError("The selected DDEV project changed. Review its details and try again.")

@@ -26,7 +26,7 @@ struct DumpFileVersion: Equatable {
         self.init(entry)
     }
 
-    fileprivate init(_ entry: stat) {
+    init(_ entry: stat) {
         identity = DumpFileIdentity(entry)
         size = entry.st_size
         modifiedSeconds = entry.st_mtimespec.tv_sec

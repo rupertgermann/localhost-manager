@@ -1,9 +1,9 @@
 import Foundation
 
-enum DDEVAction: Hashable {
+enum DDEVAction: Equatable {
     case start, stop, restart, delete(omitSnapshot: Bool)
     case launch, launchMailpit, launchXHGui
-    case xdebug(enabled: Bool), snapshot, restore(snapshot: String), updateAddons(names: [String])
+    case xdebug(enabled: Bool), snapshot, restore(snapshot: DDEVSnapshot), updateAddons(names: [String])
     case startAll, stopAll, poweroff
 
     var title: String {
@@ -45,8 +45,7 @@ enum DDEVAction: Hashable {
         case .launchXHGui: return ["xhgui"]
         case .snapshot: throw ManagerError("Database snapshots require verification after creation.")
         case .restore(let snapshot):
-            guard !snapshot.isEmpty, !snapshot.contains("\0") else { throw ManagerError("Select a database snapshot.") }
-            return ["snapshot", "restore", "--", snapshot]
+            return ["snapshot", "restore", "--", snapshot.argument]
         case .updateAddons(let names):
             guard !names.isEmpty, names.allSatisfy({ !$0.isEmpty && !$0.contains("\0") }) else {
                 throw ManagerError("Select the installed add-ons to update.")

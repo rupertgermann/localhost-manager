@@ -285,7 +285,7 @@ struct DDEVView: View {
             }
             message = explanation
         case .restore(let snapshot):
-            message = "Replace this project’s database with the following snapshot?\n\n\(store.details?.latestSnapshotDescription ?? snapshot)"
+            message = "Replace this project’s database with the following snapshot?\n\n\(snapshot.description)"
         case .updateAddons:
             let updates = store.details?.addonUpdates.map { addon in
                 "\(addon.repository)  \(addon.installed) → \(addon.latest)"

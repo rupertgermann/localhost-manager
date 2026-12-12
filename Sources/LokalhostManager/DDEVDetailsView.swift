@@ -164,7 +164,7 @@ struct DDEVDetailsView: View {
                 Button("Create Snapshot") { perform(.snapshot) }
                     .disabled(!project.isRunning || !details.hasDatabase)
                 Button("Restore Latest Snapshot…") {
-                    if let name = details.latestSnapshot { perform(.restore(snapshot: name)) }
+                    if let snapshot = details.latestSnapshot { perform(.restore(snapshot: snapshot)) }
                 }.disabled(loading || details.latestSnapshot == nil || !details.hasDatabase)
             }
         }.disabled(!canRunHere)

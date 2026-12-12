@@ -8,9 +8,6 @@ final class DDEVActionTests: XCTestCase {
             XCTAssertEqual(try DDEVAction.delete(omitSnapshot: omit).arguments(projectName: "shop"),
                            ["delete", "--yes", "--omit-snapshot=\(omit)", "shop"])
         }
-        let snapshot = "/a different worktree/.ddev/db_snapshots/shop.zst"
-        XCTAssertEqual(try DDEVAction.restore(snapshot: snapshot).arguments(projectName: "shop"),
-                       ["snapshot", "restore", "--", snapshot])
         let repos = ["vendor/plugin-a", "other/plugin-b"]
         XCTAssertEqual(try DDEVAction.updateAddons(names: repos).arguments(projectName: "shop"),
                        ["add-on", "update", "--yes", "--"] + repos)
