@@ -15,6 +15,24 @@ final class WebTargetTests: XCTestCase {
         XCTAssertNil(WebTarget.browserURL(for: v4, saved: [saved], containerPort: "53/udp"))
     }
 
+    func testNativeAndDockerPortLinksFollowSavedAddressOrder() throws {
+        let json = #"{"id":"web","name":"web","state":"running","ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"3000"}]}}"#
+        let container = try JSONDecoder().decode(DockerContainer.self, from: Data(json.utf8))
+        let port = try XCTUnwrap(container.ports.first)
+        let inventory = DockerInventory(containers: [container], available: true)
+        var row = try XCTUnwrap(inventory.rows(socket: "/test.sock", catalog: Catalog(), showStopped: false).first)
+
+        for paths in [["/z", "/admin"], ["/admin", "/z"]] {
+            let input = paths.map { "http://localhost:3000" + $0 }.joined(separator: "\n")
+            let saved = try WebTarget.confirmed(input, existing: row.editableRecord.webTargets, bindings: [port.host])
+            row.editableRecord.webTargets = saved
+
+            XCTAssertEqual(WebTarget.browserURL(for: port.host, saved: saved)?.path, paths.first)
+            XCTAssertEqual(row.webTargets.map(\.path), paths)
+            XCTAssertEqual(WebTarget.browserURL(for: port.host, saved: row.webTargets, containerPort: port.destination)?.path, paths.first)
+        }
+    }
+
     func testOnlyLocalHTTPAddressesOnActiveBindingsCanOpen() throws {
         let bindings = [HostBinding(family: "IPv4", host: "*", port: 8123)]
         for address in ["http://localhost:8123/status", "https://127.0.0.1:8123/"] {

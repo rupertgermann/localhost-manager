@@ -49,7 +49,7 @@ struct DockerRow: Identifiable {
     var webTargets: [URL] {
         guard let current, current.state == "running" else { return [] }
         let bindings = current.ports.filter { $0.destination.hasSuffix("/tcp") }.map(\.host)
-        return editableRecord.webTargets.filter { WebTarget.accepts($0, on: bindings) }.sorted { $0.absoluteString < $1.absoluteString }
+        return editableRecord.webTargets.filter { WebTarget.accepts($0, on: bindings) }
     }
 }
 
