@@ -10,6 +10,12 @@ final class ManagedTests: XCTestCase {
         guard let data = try? Data(contentsOf: file),
               let run = try? JSONDecoder().decode(ManagedRun.self, from: data), run.serviceID == service.id else { return }
         _ = try? jobs.bootout(run)
+        // launchd can still report the exiting PID briefly after bootout returns.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if let state = try? jobs.status(service.id), !state.loaded { return }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         XCTAssertEqual(try jobs.status(service.id)?.loaded, false)
     }
 
