@@ -7,7 +7,8 @@ final class ManagedTests: XCTestCase {
         let file = jobs.directory.appendingPathComponent("runs/\(service.id.uuidString)/current.json")
         guard let data = try? Data(contentsOf: file),
               let run = try? JSONDecoder().decode(ManagedRun.self, from: data), run.serviceID == service.id else { return }
-        XCTAssertNoThrow(try jobs.bootout(run))
+        _ = try? jobs.bootout(run)
+        XCTAssertEqual(try jobs.status(service.id)?.loaded, false)
     }
 
     private func waitForListener(_ service: ServiceRecord, in jobs: ManagedJobs) async throws -> ManagedStatus {
@@ -22,6 +23,16 @@ final class ManagedTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
+    }
+
+    @discardableResult
+    private func waitForOutput(_ expected: String, at file: URL) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            if case let .output(output, _) = FileLog.read(path: file.path), output.contains(expected) { return output }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        throw ManagerError("Timed out waiting for \(expected) in \(file.lastPathComponent).")
     }
 
     private func waitForExit(_ service: ServiceRecord, in jobs: ManagedJobs) async throws -> ManagedStatus {
@@ -66,12 +77,8 @@ final class ManagedTests: XCTestCase {
         for stderr in [false, true] {
             let file = reopened.log(live.run, stderr: stderr)
             let tail = stderr ? "live stderr\n" : "live stdout\n"
-            var visible = false
-            while !visible && ContinuousClock.now < deadline {
-                if case let .output(output, _) = FileLog.read(path: file.path) { visible = output.hasSuffix(tail) }
-                if !visible { try await Task.sleep(for: .milliseconds(50)) }
-            }
-            XCTAssertTrue(visible, "Missing live output: \(tail)")
+            let visible = try await waitForOutput(tail, at: file)
+            XCTAssertTrue(visible.hasSuffix(tail))
             XCTAssertLessThanOrEqual(try Data(contentsOf: file).count, 5 * 1024 * 1024)
         }
         try Data().write(to: folder.appendingPathComponent("finish"))
@@ -220,14 +227,15 @@ final class ManagedTests: XCTestCase {
         let row = try XCTUnwrap(rows.first { $0.record?.id == record.id })
         let port = try XCTUnwrap(row.listener?.bindings.first?.port)
         XCTAssertNotEqual(state.identity?.pid, row.listener?.pid)
-        XCTAssertEqual(try String(contentsOf: reopened.log(state.run, stderr: false)).trimmingCharacters(in: .whitespacesAndNewlines), "managed-start \(port)")
+        let started = try await waitForOutput("managed-start \(port)", at: reopened.log(state.run, stderr: false))
+        XCTAssertEqual(started.trimmingCharacters(in: .whitespacesAndNewlines), "managed-start \(port)")
         let client = Process()
         client.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
         client.arguments = ["-z", "-w", "1", "127.0.0.1", String(port)]
         try client.run()
         client.waitUntilExit()
         XCTAssertEqual(client.terminationStatus, 0)
-        XCTAssertTrue(try String(contentsOf: reopened.log(state.run, stderr: true)).contains("after reopen"))
+        try await waitForOutput("after reopen", at: reopened.log(state.run, stderr: true))
         try "MARK=second-run".write(to: folder.appendingPathComponent("test.env"), atomically: true, encoding: .utf8)
         let attempts = await withTaskGroup(of: Result<Void, Error>.self) { group in
             for _ in 0..<2 {
@@ -250,7 +258,8 @@ final class ManagedTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("run has changed"), error.localizedDescription) }
         XCTAssertEqual(try reopened.status(record.id)?.identity, next.identity)
         XCTAssertNil(ProcessIdentity.read(try XCTUnwrap(row.listener?.pid)))
-        XCTAssertTrue(try String(contentsOf: reopened.log(next.run, stderr: false)).hasPrefix("second-run "))
+        let restarted = try await waitForOutput("second-run ", at: reopened.log(next.run, stderr: false))
+        XCTAssertTrue(restarted.hasPrefix("second-run "))
         XCTAssertTrue(try String(contentsOf: reopened.log(state.run, stderr: false)).hasPrefix("managed-start "))
         let nextRow = ServiceRow(record: record, listener: next.listeners.first, managed: next)
         try await reopened.perform(.stop, row: nextRow)
