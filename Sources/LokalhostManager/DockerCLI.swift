@@ -17,6 +17,17 @@ struct DockerCLI {
         ].first(where: files.isExecutableFile(atPath:))
     }
 
+    private struct MissingContainer: LocalizedError {
+        let errorDescription: String?
+
+        static func matches(_ diagnostic: String) -> Bool {
+            let lines = diagnostic.split(whereSeparator: \.isNewline)
+            return !lines.isEmpty && lines.allSatisfy {
+                $0.wholeMatch(of: #/(?:Error(?: response from daemon)?: )?No such (?:container|object)(?:: \S+)?/#) != nil
+            }
+        }
+    }
+
     struct Output {
         let stdout: Data
         let stderr: Data
@@ -59,7 +70,11 @@ struct DockerCLI {
             guard process.terminationStatus == 0 else {
                 let diagnostic = logTailBytes == nil ? result.stderr : result.stdout
                 let message = String(decoding: diagnostic, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                throw ManagerError("Docker (\(socket)): " + (message.isEmpty ? "CLI error \(process.terminationStatus)" : message))
+                let description = "Docker (\(socket)): " + (message.isEmpty ? "CLI error \(process.terminationStatus)" : message)
+                if arguments.first == "inspect", MissingContainer.matches(message) {
+                    throw MissingContainer(errorDescription: description)
+                }
+                throw ManagerError(description)
             }
             return result
         }.value
@@ -72,6 +87,14 @@ struct DockerCLI {
     }
 
     func scan() async throws -> [DockerContainer] {
+        do { return try await scanOnce() }
+        catch is MissingContainer {
+            // A container disappeared between ls and inspect. Discard partial batches and list once more.
+            return try await scanOnce()
+        }
+    }
+
+    private func scanOnce() async throws -> [DockerContainer] {
         let listed = try await run(["container", "ls", "--all", "--quiet", "--no-trunc"])
         let ids = String(decoding: listed.stdout, as: UTF8.self).split(whereSeparator: \.isWhitespace).map(String.init)
         var containers: [DockerContainer] = []
