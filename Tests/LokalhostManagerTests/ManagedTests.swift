@@ -2,6 +2,14 @@ import XCTest
 @testable import LokalhostManager
 
 final class ManagedTests: XCTestCase {
+    // A failed start can already have registered a label, even before status can verify its PID.
+    private func bootoutFixture(_ service: ServiceRecord, in jobs: ManagedJobs) {
+        let file = jobs.directory.appendingPathComponent("runs/\(service.id.uuidString)/current.json")
+        guard let data = try? Data(contentsOf: file),
+              let run = try? JSONDecoder().decode(ManagedRun.self, from: data), run.serviceID == service.id else { return }
+        XCTAssertNoThrow(try jobs.bootout(run))
+    }
+
     private func waitForListener(_ service: ServiceRecord, in jobs: ManagedJobs) async throws -> ManagedStatus {
         let deadline = ContinuousClock.now + .seconds(10)
         while true {
@@ -45,11 +53,8 @@ final class ManagedTests: XCTestCase {
         exit 42
         """#
         let service = ServiceRecord(name: "Output", directory: folder.path, startCommand: script)
+        defer { bootoutFixture(service, in: ManagedJobs(directory: folder)) }
         try await ManagedJobs(directory: folder).perform(.start, row: ServiceRow(record: service))
-        defer {
-            let jobs = ManagedJobs(directory: folder)
-            if let run = try? jobs.status(service.id)?.run { try? jobs.bootout(run) }
-        }
         try Data().write(to: folder.appendingPathComponent("go"))
         let deadline = ContinuousClock.now + .seconds(10)
         while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("ready").path), ContinuousClock.now < deadline {
@@ -97,7 +102,7 @@ final class ManagedTests: XCTestCase {
         let legacyLog = jobs.log(legacy, stderr: false)
         try fm.createDirectory(at: legacyLog.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
-        defer { if let run = try? jobs.status(service.id)?.run { try? jobs.bootout(run) } }
+        defer { bootoutFixture(service, in: jobs) }
         let current = legacyLog.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("current.json")
         try JSONEncoder().encode(legacy).write(to: current)
         try Data("legacy".utf8).write(to: legacyLog)
@@ -170,7 +175,7 @@ final class ManagedTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("missing.env"), error.localizedDescription) }
         XCTAssertNil(try jobs.status(record.id))
         record.envFile = nil
-        defer { if let state = try? jobs.status(record.id) { try? jobs.bootout(state.run) } }
+        defer { bootoutFixture(record, in: jobs) }
         do {
             try await jobs.perform(.start, row: ServiceRow(record: record))
             XCTFail("Start sollte fehlschlagen.")
@@ -200,6 +205,7 @@ final class ManagedTests: XCTestCase {
         let record = ServiceRecord(name: "API", directory: folder.path, startCommand: "'./project interpreter'; exit $?", envFile: "test.env")
         let data = folder.appendingPathComponent("Private Data", isDirectory: true)
         let jobs = ManagedJobs(directory: data)
+        defer { bootoutFixture(record, in: jobs) }
         try await jobs.perform(.start, row: ServiceRow(record: record))
         let state = try XCTUnwrap(try jobs.status(record.id))
         defer { _ = try? jobs.bootout(state.run) }
@@ -236,7 +242,6 @@ final class ManagedTests: XCTestCase {
         }
         XCTAssertEqual(attempts.filter { if case .success = $0 { return true }; return false }.count, 1)
         XCTAssertTrue(attempts.contains { if case let .failure(error) = $0 { return error.localizedDescription.contains("action") }; return false })
-        defer { if let current = try? jobs.status(record.id) { try? jobs.bootout(current.run) } }
         let next = try await waitForListener(record, in: reopened)
         XCTAssertNotEqual(state.run.id, next.run.id)
         do {
@@ -274,17 +279,17 @@ final class ManagedTests: XCTestCase {
         let command = #"exec /usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die; sleep 60'"#
         let first = ServiceRecord(name: "Frontend", directory: directory, startCommand: command)
         defer { try? FileManager.default.removeItem(at: folder) }
+        defer { bootoutFixture(first, in: jobs) }
         try await jobs.perform(.start, row: ServiceRow(record: first))
-        defer { if let state = try? jobs.status(first.id) { try? jobs.bootout(state.run) } }
         let state = try await waitForListener(first, in: jobs)
         let executable = try XCTUnwrap(state.listeners.first?.executable)
         let second = ServiceRecord(name: "API", directory: directory, startCommand: command, executable: executable)
+        defer { bootoutFixture(second, in: jobs) }
         do {
             try await jobs.perform(.start, row: ServiceRow(record: second))
             XCTFail("Ein nicht zugeordneter passender Prozess muss den Start blockieren.")
         } catch { XCTAssertTrue(error.localizedDescription.contains("external service"), error.localizedDescription) }
         try await jobs.perform(.start, row: ServiceRow(record: second), services: [first, second])
-        defer { if let state = try? jobs.status(second.id) { try? jobs.bootout(state.run) } }
         let api = try await waitForListener(second, in: jobs)
         XCTAssertEqual(api.listeners.count, 1)
         XCTAssertNotEqual(try XCTUnwrap(api.identity), state.identity)
@@ -303,8 +308,8 @@ final class ManagedTests: XCTestCase {
         let jobs = ManagedJobs(directory: directory)
         let script = #"/usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die; sleep 90'; sleep 90"#
         let service = ServiceRecord(name: "Starter", directory: directory.path, startCommand: script)
+        defer { bootoutFixture(service, in: jobs) }
         try await jobs.perform(.start, row: ServiceRow(record: service))
-        defer { if let current = try? jobs.status(service.id) { try? jobs.bootout(current.run) } }
         let state = try await waitForListener(service, in: jobs)
         let child = try XCTUnwrap(state.listeners.first)
         try await ExternalProcess.stop(child)
@@ -370,8 +375,8 @@ final class ManagedTests: XCTestCase {
         let oldRun = try await waitForListener(original, in: jobs)
         let external = try XCTUnwrap(oldRun.listeners.first)
         let confirmed = ServiceRecord(name: "Übernommen", directory: directory.path, startCommand: command, lastIdentity: external.identity)
+        defer { bootoutFixture(confirmed, in: jobs) }
         try await jobs.perform(.restart, row: ServiceRow(record: confirmed, listener: external))
-        defer { if let current = try? jobs.status(confirmed.id) { try? jobs.bootout(current.run) } }
         let own = try await waitForListener(confirmed, in: jobs)
         XCTAssertTrue(own.isRunning)
         XCTAssertEqual(own.listeners.count, 1)
