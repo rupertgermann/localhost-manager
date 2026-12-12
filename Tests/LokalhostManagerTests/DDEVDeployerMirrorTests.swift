@@ -15,7 +15,7 @@ final class DDEVDeployerMirrorTests: XCTestCase {
         }
         try Data().write(to: project.appendingPathComponent(".hosts.yml"))
         // Keep real ddev, ssh and rsync off PATH even if a fixture fails.
-        for utility in ["/usr/bin/mktemp", "/bin/cat", "/bin/rm"] {
+        for utility in ["/usr/bin/mktemp", "/bin/cat", "/bin/rm", "/bin/realpath"] {
             let url = URL(fileURLWithPath: utility)
             try files.createSymbolicLink(at: bin.appendingPathComponent(url.lastPathComponent), withDestinationURL: url)
         }
@@ -96,5 +96,17 @@ final class DDEVDeployerMirrorTests: XCTestCase {
         try mirror(["uploads", "other"], missingSource: "uploads")
         try mirror(["uploads", "other"], missingSource: "other")
         try mirror(["uploads", "other"], expecting: ["uploads", "other"])
+    }
+
+    func testDestinationContainingLinkedMetadataStopsBeforeFirstMirror() throws {
+        for name in [".git", ".ddev"] {
+            let metadata = project.appendingPathComponent(name)
+            let nested = project.appendingPathComponent("uploads/metadata")
+            try files.moveItem(at: metadata, to: nested)
+            try files.createSymbolicLink(at: metadata, withDestinationURL: nested)
+            try mirror(["other", "uploads"])
+            try files.removeItem(at: metadata)
+            try files.moveItem(at: nested, to: metadata)
+        }
     }
 }

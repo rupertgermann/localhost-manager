@@ -23,7 +23,9 @@ struct ProjectEditor: View {
                     if panel.runModal() == .OK, let url = panel.url { directory = url.path }
                 }
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if !error.isEmpty {
+                Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

@@ -47,6 +47,7 @@ final class DDEVLogStream: ObservableObject {
     func start(cli: DDEVCLI, project: DDEVProject) {
         guard !running else { return }
         guard let executable = cli.executable else { status = "DDEV CLI unavailable."; return }
+        process = nil // Discard any final publication from the stopped connection on reconnect.
         running = true
         status = "Connecting to " + project.name + "…"
         connection = Task {
@@ -126,6 +127,7 @@ final class DDEVLogStream: ObservableObject {
     private func finished(_ child: Process, error: String?) {
         guard process === child else { return }
         process = nil
+        guard running else { return }
         running = false
         status = error ?? (child.terminationStatus == 0 ? "Log stream ended." : "DDEV exited with status \(child.terminationStatus).")
     }
@@ -134,7 +136,7 @@ final class DDEVLogStream: ObservableObject {
         connection?.cancel()
         connection = nil
         if let child = process, child.isRunning { kill(child.processIdentifier, SIGKILL) }
-        process = nil
+        // The reader can publish the final batch on EOF until a new connection starts.
         running = false
         status = "Log stream stopped."
     }

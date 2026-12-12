@@ -257,7 +257,7 @@ struct DDEVView: View {
     private var outputPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("DDEV Output").font(.title2.bold())
-            DDEVOutputText(text: [store.error, store.output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            DDEVOutputText(text: store.outputForDisplay)
             HStack { Spacer(); Button("Close") { panel = nil }.keyboardShortcut(.cancelAction) }
         }.padding(20).frame(minWidth: 570, minHeight: 340)
     }
@@ -285,10 +285,10 @@ struct DDEVView: View {
             }
             message = explanation
         case .restore(let snapshot):
-            message = "Replace this project’s database with the snapshot “\(store.details?.latestSnapshotDescription ?? snapshot)”?"
+            message = "Replace this project’s database with the following snapshot?\n\n\(store.details?.latestSnapshotDescription ?? snapshot)"
         case .updateAddons:
-            let updates = store.details?.addons.compactMap { addon in
-                addon.latestVersion.map { "\(addon.repository)  \(addon.version) → \($0)" }
+            let updates = store.details?.addonUpdates.map { addon in
+                "\(addon.repository)  \(addon.installed) → \(addon.latest)"
             } ?? []
             message = updates.joined(separator: "\n") + "\n\nRestart the project after updating to use the new versions."
         default:

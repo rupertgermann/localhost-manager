@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ManagedLogCapture
 
 struct ManagedRun: Codable {
     let serviceID: UUID
@@ -52,6 +53,7 @@ private final class ManagedJobBundle {}
 struct ManagedJobs {
     let directory: URL
     var logLimit = 5 * 1024 * 1024
+    var launchctlURL = URL(fileURLWithPath: "/bin/launchctl")
     private var domain: String { "gui/\(getuid())" }
     private func folder(_ service: UUID) -> URL {
         directory.appendingPathComponent("runs/\(service.uuidString)", isDirectory: true)
@@ -60,13 +62,13 @@ struct ManagedJobs {
         folder(run.serviceID).appendingPathComponent(run.id.uuidString, isDirectory: true)
     }
     func log(_ run: ManagedRun, stderr: Bool) -> URL {
-        runFolder(run).appendingPathComponent(stderr ? "stderr.log" : "stdout.log")
+        runFolder(run).appendingPathComponent(stderr ? MANAGED_STDERR_LOG : MANAGED_STDOUT_LOG)
     }
 
     // launchctl print can include environment values. Only explicit status fields leave this function.
     private func launchctl(_ arguments: [String]) throws -> (Int32, String) {
         let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.executableURL = launchctlURL
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -126,11 +128,11 @@ struct ManagedJobs {
         guard code == 0 || code == 113 else { throw ManagerError("launchd could not remove this job (code \(code)).") }
     }
 
-    private func save(_ run: ManagedRun) throws {
-        try JSONEncoder().encode(run).write(to: folder(run.serviceID).appendingPathComponent("current.json"), options: .atomic)
+    private func save(_ run: ManagedRun, in home: URL) throws {
+        try JSONEncoder().encode(run).write(to: home.appendingPathComponent("current.json"), options: .atomic)
     }
 
-    /// Returns a warning if a managed run stopped but its former ports are not confirmed free.
+    /// Returns a warning if the action finished with a port conflict or a stale predecessor record.
     @discardableResult
     func perform(_ action: ServiceAction, row: ServiceRow, services: [ServiceRecord] = []) async throws -> String? {
         if let error = row.controlError { throw ManagerError(error) }
@@ -139,9 +141,9 @@ struct ManagedJobs {
             try await ExternalProcess.stop(listener)
             return nil
         }
-        let home = folder(service.id)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let lock = open(home.appendingPathComponent("action.lock").path, O_CREAT | O_RDWR, 0o600)
+        let (home, homeFD) = try openServiceFolder(service.id)
+        defer { close(homeFD) }
+        let lock = openat(homeFD, "action.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard lock >= 0 else { throw ManagerError("Could not acquire the action lock.") }
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw ManagerError("Another action is in progress for this service.") }
@@ -168,8 +170,15 @@ struct ManagedJobs {
             return "Run stopped. \(error.localizedDescription)"
         }
         guard let configuration else { return nil }
+        if action == .start {
+            try JSONEncoder().encode(predecessor).write(to: guardFile, options: .atomic)
+        }
         if let state, state.loaded, !state.isRunning { try bootout(state.run) }
-        try launch(service.id, configuration, previous: state?.run)
+        try launch(service.id, configuration, previous: state?.run, home: home, homeFD: homeFD)
+        // The established run's own observed bindings now guard the next start.
+        if unlinkat(homeFD, guardFile.lastPathComponent, 0) != 0 && errno != ENOENT {
+            return "Run started. Could not clear the previous run’s port checks."
+        }
         return nil
     }
 
@@ -283,17 +292,13 @@ struct ManagedJobs {
 
     /// Only unlink regular files carrying this run's capture marker. A directory can also
     /// contain port snapshots or user files, so never remove a run directory recursively.
-    private func removeCapturedLogs(service: UUID, run: UUID) -> Bool {
-        let root = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-        guard root >= 0 else { return false }
-        defer { close(root) }
-        let path = "runs/\(service.uuidString)/\(run.uuidString)"
-        let folder = openat(root, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
-        guard folder >= 0 else { return errno == ENOENT || errno == ELOOP || errno == ENOTDIR }
+    private func removeCapturedLogs(in homeFD: Int32, run: UUID) -> Bool {
+        let folder = openat(homeFD, run.uuidString, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard folder >= 0 else { return errno == ENOENT }
         defer { close(folder) }
         let marker = Array(run.uuidString.utf8)
         var complete = true
-        for name in ["stdout.log", "stderr.log"] {
+        for name in [MANAGED_STDOUT_LOG, MANAGED_STDERR_LOG] {
             var entry = stat()
             guard fstatat(folder, name, &entry, AT_SYMLINK_NOFOLLOW) == 0 else {
                 if errno != ENOENT { complete = false }
@@ -304,7 +309,7 @@ struct ManagedJobs {
             guard file >= 0 else { complete = false; continue }
             defer { close(file) }
             var value = [UInt8](repeating: 0, count: marker.count)
-            let count = fgetxattr(file, "de.lokalhost-manager.capture-v1", &value, value.count, 0, 0)
+            let count = fgetxattr(file, MANAGED_CAPTURE_MARKER, &value, value.count, 0, 0)
             guard count == marker.count, value == marker else {
                 if count < 0 && errno != ENOATTR && errno != ERANGE { complete = false }
                 continue
@@ -314,9 +319,36 @@ struct ManagedJobs {
         return complete
     }
 
-    private func launch(_ service: UUID, _ configuration: [String: Any], previous: ManagedRun?) throws {
+    // The configured data directory may be an alias. Capture and retention use the same
+    // physical base, and neither follows links within the managed runs hierarchy.
+    private func openServiceFolder(_ service: UUID) throws -> (URL, Int32) {
+        let volumes = LocalVolumes()
+        guard let configured = volumes.resolveLocalPath(directory.path) else {
+            throw ManagerError("Choose a data directory on a local filesystem.")
+        }
+        if !FileManager.default.fileExists(atPath: configured) {
+            try FileManager.default.createDirectory(atPath: configured, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        guard let physical = volumes.resolveLocalPath(configured) else { throw ManagerError("Could not resolve the data directory.") }
+        var path = URL(fileURLWithPath: physical, isDirectory: true)
+        var fd = open(physical, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { throw ManagerError("Could not open the data directory.") }
+        for component in ["runs", service.uuidString] {
+            guard mkdirat(fd, component, 0o700) == 0 || errno == EEXIST else {
+                close(fd)
+                throw ManagerError("Could not create the run directory.")
+            }
+            let child = openat(fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            close(fd)
+            guard child >= 0 else { throw ManagerError("Could not open the run directory.") }
+            fd = child
+            path.appendPathComponent(component, isDirectory: true)
+        }
+        return (path, fd)
+    }
+
+    private func launch(_ service: UUID, _ configuration: [String: Any], previous: ManagedRun?, home: URL, homeFD: Int32) throws {
         let fm = FileManager.default
-        let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         var history = previous?.previousLogRuns ?? []
         var entry = stat()
         if let previous, previous.previousLogRuns != nil,
@@ -325,8 +357,8 @@ struct ManagedJobs {
             history.append(previous.id)
         }
         var run = ManagedRun(serviceID: service, previousLogRuns: history)
-        let jobFolder = runFolder(run)
-        try fm.createDirectory(at: jobFolder, withIntermediateDirectories: true, attributes: permissions)
+        let jobFolder = home.appendingPathComponent(run.id.uuidString, isDirectory: true)
+        guard mkdirat(homeFD, run.id.uuidString, 0o700) == 0 else { throw ManagerError("Could not create the new run directory.") }
         let plist = jobFolder.appendingPathComponent("job.plist")
         var job = configuration
         job["Label"] = run.label
@@ -334,13 +366,13 @@ struct ManagedJobs {
         job["ProgramArguments"] = arguments + [jobFolder.path]
         try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: plist, options: .atomic)
         defer { try? fm.removeItem(at: plist) }
-        try save(run) // Write the label before launchd can start a process, including on app termination.
+        try save(run, in: home) // Write the label before launchd can start a process, including on app termination.
         let expired = history.dropLast(3)
         if !expired.isEmpty {
             // Publish the new run first. Interrupted cleanup can safely retry on the next start.
-            let retry = expired.filter { !removeCapturedLogs(service: service, run: $0) }
+            let retry = expired.filter { !removeCapturedLogs(in: homeFD, run: $0) }
             run.previousLogRuns = retry + history.suffix(3)
-            try save(run)
+            try save(run, in: home)
         }
         let (bootstrap, _) = try launchctl(["bootstrap", domain, plist.path])
         guard bootstrap == 0 else { throw ManagerError("launchd could not load the user job (code \(bootstrap)).") }
@@ -348,9 +380,9 @@ struct ManagedJobs {
         guard kickstart == 0 else { throw ManagerError("launchd could not start the service (code \(kickstart)).") }
         let pid = pid_t(output.trimmingCharacters(in: .whitespacesAndNewlines))
         let deadline = ContinuousClock.now + .seconds(8)
-        let stderr = log(run, stderr: true)
+        let stderr = jobFolder.appendingPathComponent(MANAGED_STDERR_LOG)
         // The dyld startup of a cold executable can outlast the shell's early-exit window.
-        // Capture creates stderr last. Its presence means both streams are ready.
+        // Capture creates stderr last. Wait for this startup milestone before checking for an early exit.
         while !fm.fileExists(atPath: stderr.path), ContinuousClock.now < deadline {
             if let pid, kill(pid, 0) < 0 && errno == ESRCH { break }
             Thread.sleep(forTimeInterval: 0.05)
@@ -360,7 +392,7 @@ struct ManagedJobs {
         if let identity = state.identity {
             guard pid == nil || pid == identity.pid else { throw ManagerError("The launchd process has changed.") }
             run.identity = identity
-            try save(run)
+            try save(run, in: home)
             guard fm.fileExists(atPath: stderr.path) else {
                 throw ManagerError("launchd started the run, but its log capture is still initializing. Check the service status.")
             }

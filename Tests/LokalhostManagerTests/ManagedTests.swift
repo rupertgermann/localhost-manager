@@ -2,6 +2,8 @@ import XCTest
 @testable import LokalhostManager
 
 final class ManagedTests: XCTestCase {
+    private let listenerUntilFinished = #"exec /usr/bin/perl -MIO::Socket::INET -e 'my $s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>1) or die; until (-e "finish") { select undef, undef, undef, 0.05 }'"#
+
     // A failed start can already have registered a label, even before status can verify its PID.
     private func bootoutFixture(_ service: ServiceRecord, in jobs: ManagedJobs) {
         let file = jobs.directory.appendingPathComponent("runs/\(service.id.uuidString)/current.json")
@@ -9,6 +11,15 @@ final class ManagedTests: XCTestCase {
               let run = try? JSONDecoder().decode(ManagedRun.self, from: data), run.serviceID == service.id else { return }
         _ = try? jobs.bootout(run)
         XCTAssertEqual(try jobs.status(service.id)?.loaded, false)
+    }
+
+    private func assertReachable(_ port: Int, file: StaticString = #filePath, line: UInt = #line) throws {
+        let client = Process()
+        client.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        client.arguments = ["-z", "-w", "1", "127.0.0.1", String(port)]
+        try client.run()
+        client.waitUntilExit()
+        XCTAssertEqual(client.terminationStatus, 0, file: file, line: line)
     }
 
     private func waitForListener(_ service: ServiceRecord, in jobs: ManagedJobs) async throws -> ManagedStatus {
@@ -95,6 +106,77 @@ final class ManagedTests: XCTestCase {
         }
     }
 
+    func testFailedBootstrapKeepsFormerPortsAfterServiceExitsOnItsOwn() async throws {
+        guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
+            throw XCTSkip("Benötigt launchd.")
+        }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("Port history \(UUID())")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let service = ServiceRecord(name: "Port history", directory: folder.path, startCommand: listenerUntilFinished)
+        let jobs = ManagedJobs(directory: folder)
+        defer { bootoutFixture(service, in: jobs) }
+        try await jobs.perform(.start, row: ServiceRow(record: service))
+        let state = try await waitForListener(service, in: jobs)
+        let port = try XCTUnwrap(state.observedBindings.first?.port)
+        try Data().write(to: folder.appendingPathComponent("finish"))
+        let exited = try await waitForExit(service, in: jobs)
+        XCTAssertEqual(exited.exitCode, 0)
+
+        let shim = folder.appendingPathComponent("launchctl")
+        try "#!/bin/sh\n[ \"$1\" = bootstrap ] && exit 5\nexec /bin/launchctl \"$@\"\n"
+            .write(to: shim, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shim.path)
+        do {
+            try await ManagedJobs(directory: folder, launchctlURL: shim).perform(.start, row: ServiceRow(record: service))
+            XCTFail("Bootstrap should have failed")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("could not load the user job (code 5)"), error.localizedDescription) }
+
+        let replacement = try ListenerFixture(port: port)
+        defer { replacement.close() }
+        do {
+            try await ManagedJobs(directory: folder).perform(.start, row: ServiceRow(record: service))
+            XCTFail("A different process now owns the port")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Port \(port) still in use"), error.localizedDescription) }
+        try assertReachable(port)
+    }
+
+    func testEstablishedRunRetiresPortsFromEarlierRuns() async throws {
+        guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
+            throw XCTSkip("Benötigt launchd.")
+        }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("Changing ports \(UUID())")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let jobs = ManagedJobs(directory: folder)
+        var service = ServiceRecord(name: "Changing ports", directory: folder.path, startCommand: listenerUntilFinished)
+        defer { bootoutFixture(service, in: jobs) }
+        try await jobs.perform(.start, row: ServiceRow(record: service))
+        let first = try await waitForListener(service, in: jobs)
+        let firstPort = try XCTUnwrap(first.observedBindings.first?.port)
+        let finish = folder.appendingPathComponent("finish")
+        try Data().write(to: finish)
+        _ = try await waitForExit(service, in: jobs)
+        try files.removeItem(at: finish)
+
+        service.startCommand = "while [ ! -f bind ]; do /bin/sleep 0.05; done\n" + listenerUntilFinished
+        try await jobs.perform(.start, row: ServiceRow(record: service))
+        let newOwner = try ListenerFixture(port: firstPort)
+        defer { newOwner.close() }
+        try Data().write(to: folder.appendingPathComponent("bind"))
+        let second = try await waitForListener(service, in: jobs)
+        XCTAssertNotEqual(try XCTUnwrap(second.observedBindings.first?.port), firstPort)
+        try Data().write(to: finish)
+        _ = try await waitForExit(service, in: jobs)
+        service.startCommand = "exit 0"
+        do {
+            try await ManagedJobs(directory: folder).perform(.start, row: ServiceRow(record: service))
+        } catch { XCTFail("An earlier run's port still blocked Start: \(error.localizedDescription)") }
+        try assertReachable(firstPort)
+    }
+
     func testManagedRunsKeepThreeCompletedLogsAndPreserveUnownedFiles() async throws {
         guard ProcessInfo.processInfo.environment["LOKALHOST_TEST_LAUNCHD"] == "1" else {
             throw XCTSkip("Benötigt launchd.")
@@ -104,7 +186,11 @@ final class ManagedTests: XCTestCase {
         let external = folder.appendingPathComponent("external.log")
         let service = ServiceRecord(name: "History", directory: folder.path,
                                     startCommand: "printf '%01024dout' 1; printf '%01024derr' 2 >&2")
-        let jobs = ManagedJobs(directory: folder, logLimit: 256)
+        let storage = folder.appendingPathComponent("storage")
+        try fm.createDirectory(at: storage, withIntermediateDirectories: true)
+        let alias = folder.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: storage)
+        let jobs = ManagedJobs(directory: alias, logLimit: 256)
         let legacy = ManagedRun(serviceID: service.id)
         let legacyLog = jobs.log(legacy, stderr: false)
         try fm.createDirectory(at: legacyLog.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -134,6 +220,17 @@ final class ManagedTests: XCTestCase {
             } else if iteration == 1 {
                 try fm.removeItem(at: out)
                 try Data("replacement".utf8).write(to: out)
+            } else if iteration == 3 {
+                let first = jobs.log(runs[0], stderr: false).deletingLastPathComponent()
+                let moved = folder.appendingPathComponent("moved run")
+                try fm.moveItem(at: first, to: moved)
+                try fm.createSymbolicLink(at: first, withDestinationURL: moved)
+            } else if iteration == 4 {
+                let first = jobs.log(runs[0], stderr: false).deletingLastPathComponent()
+                let moved = folder.appendingPathComponent("moved run")
+                XCTAssertTrue(fm.fileExists(atPath: moved.appendingPathComponent("stderr.log").path))
+                try fm.removeItem(at: first)
+                try fm.moveItem(at: moved, to: first)
             } else if iteration == 5 {
                 // A quit between saving the next label and bootstrapping it produces no output.
                 try jobs.bootout(run)
@@ -152,7 +249,7 @@ final class ManagedTests: XCTestCase {
             XCTAssertEqual(fm.fileExists(atPath: jobs.log(run, stderr: true).path), index >= 3)
             if index >= 2 { XCTAssertEqual(fm.fileExists(atPath: jobs.log(run, stderr: false).path), index >= 3) }
         }
-        let reopened = ManagedJobs(directory: folder)
+        let reopened = ManagedJobs(directory: storage)
         let last = try XCTUnwrap(try reopened.status(service.id))
         XCTAssertEqual(last.run.id, runs.last?.id)
         XCTAssertEqual(last.exitCode, 0)
@@ -229,12 +326,7 @@ final class ManagedTests: XCTestCase {
         XCTAssertNotEqual(state.identity?.pid, row.listener?.pid)
         let started = try await waitForOutput("managed-start \(port)", at: reopened.log(state.run, stderr: false))
         XCTAssertEqual(started.trimmingCharacters(in: .whitespacesAndNewlines), "managed-start \(port)")
-        let client = Process()
-        client.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-        client.arguments = ["-z", "-w", "1", "127.0.0.1", String(port)]
-        try client.run()
-        client.waitUntilExit()
-        XCTAssertEqual(client.terminationStatus, 0)
+        try assertReachable(port)
         try await waitForOutput("after reopen", at: reopened.log(state.run, stderr: true))
         try "MARK=second-run".write(to: folder.appendingPathComponent("test.env"), atomically: true, encoding: .utf8)
         let attempts = await withTaskGroup(of: Result<Void, Error>.self) { group in
@@ -347,12 +439,7 @@ final class ManagedTests: XCTestCase {
         XCTAssertTrue(message.contains("Run stopped"), message)
         XCTAssertTrue(message.contains("Port \(replacement.port) still in use"), message)
         XCTAssertTrue(replacement.process.isRunning)
-        let client = Process()
-        client.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-        client.arguments = ["-z", "-w", "1", "127.0.0.1", String(replacement.port)]
-        try client.run()
-        client.waitUntilExit()
-        XCTAssertEqual(client.terminationStatus, 0)
+        try assertReachable(replacement.port)
     }
 
     func testConfirmedStandaloneListenerCanRestartAsManagedService() async throws {

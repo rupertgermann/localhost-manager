@@ -56,15 +56,19 @@ final class DDEVDataTests: XCTestCase {
         let cli = DDEVCLI(executable: ddev.path)
         let path = "/other worktree/.ddev/db_snapshots/one.gz"
         let created = "2026-12-01T10:00:00Z"
-        for (latest, label, target) in [
-            (["Name": "one", "Created": created], "one", "one"),
-            (["Path": path, "Name": "one", "Label": "one (other worktree)", "Created": created], "one (other worktree)", path),
-            (["Path": path, "Name": "one", "Label": "", "Created": created], path, path)
+        let label = "Release backup"
+        let first = ["Path": path, "Name": "one", "Label": label, "Created": created]
+        let secondPath = "/another worktree/.ddev/db_snapshots/one.gz"
+        let second = ["Path": secondPath, "Name": "one", "Label": label, "Created": created]
+        for (entries, label, target) in [
+            ([["Name": "one", "Created": created], ["Name": "older"]], "one", "one"),
+            ([first, second], label, path), ([second, first], label, secondPath),
+            ([["Path": path, "Name": "one", "Created": created], ["Name": "older"]], path, path)
         ] {
-            let response = ["raw": ["shop": [latest, ["Name": "older"]]]]
+            let response = ["raw": ["shop": entries]]
             try JSONSerialization.data(withJSONObject: response).write(to: folder.appendingPathComponent("snapshots.json"))
             let details = try await cli.details(for: project)
-            XCTAssertEqual(details.latestSnapshotDescription, "\(label) · 2026-12-01")
+            XCTAssertTrue(try XCTUnwrap(details.latestSnapshotDescription).contains(target))
             XCTAssertEqual(details.settings.first { $0.label == "Snapshots" }?.value, "2 · Latest \(label) · 2026-12-01")
             let action = DDEVAction.restore(snapshot: try XCTUnwrap(details.latestSnapshot))
             let arguments = try await cli.run(action.arguments(projectName: project.name), directory: folder)

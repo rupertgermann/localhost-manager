@@ -109,6 +109,11 @@ struct DDEVDetails {
     let hasDatabase: Bool
     var xdebugEnabled: Bool?
     var addons: [DDEVAddon] = []
+    var addonUpdates: [(repository: String, installed: String, latest: String)] {
+        addons.compactMap { addon in
+            addon.latestVersion.map { (addon.repository, addon.version, $0) }
+        }
+    }
     var latestSnapshot: String?
     var latestSnapshotDescription: String?
     var warnings: [String] = []
@@ -186,7 +191,9 @@ struct DDEVDetails {
         }
 
         // Only older DDEV versions omit Path. A malformed worktree path must never resolve to a local name.
-        if latest?["Path"] != nil {
+        if let latest, !Self.snapshotHasContent(latest) {
+            latestSnapshot = nil
+        } else if latest?["Path"] != nil {
             latestSnapshot = field("Path")
         } else if let name = field("Name"), !name.contains("/"), name != ".", name != "..",
                   !snapshots.dropFirst().contains(where: { $0["Name"] as? String == name }) {
@@ -194,12 +201,22 @@ struct DDEVDetails {
         } else {
             latestSnapshot = nil
         }
-        latestSnapshotDescription = latestSnapshot.map { target in
-            let label = field("Label") ?? target
+        let label = field("Label")
+        let summary = latestSnapshot.map { target in
             let date = field("Created").map { String($0.prefix(10)) }
-            return [label, date].compactMap { $0 }.joined(separator: " · ")
+            return [label ?? target, date].compactMap { $0 }.joined(separator: " · ")
         }
-        let summary = snapshots.isEmpty ? "None" : "\(snapshots.count) · Latest \(latestSnapshotDescription ?? "unavailable")"
-        settings.append(DDEVField(label: "Snapshots", value: summary))
+        if let summary, let target = latestSnapshot, let label, label != target {
+            latestSnapshotDescription = summary + "\n" + target
+        } else {
+            latestSnapshotDescription = summary
+        }
+        let value = snapshots.isEmpty ? "None" : "\(snapshots.count) · Latest \(summary ?? "unavailable")"
+        settings.append(DDEVField(label: "Snapshots", value: value))
+    }
+
+    static func snapshotHasContent(_ entry: [String: Any]) -> Bool {
+        guard let size = entry["Size"] else { return true } // Older responses omit the size.
+        return (size as? Int ?? 0) > 0
     }
 }

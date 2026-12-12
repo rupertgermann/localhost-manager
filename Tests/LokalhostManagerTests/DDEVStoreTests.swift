@@ -1,6 +1,15 @@
 import XCTest
 @testable import LokalhostManager
 
+@MainActor
+func waitForDetails(_ store: DDEVStore) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while store.loadingDetails && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertFalse(store.loadingDetails)
+}
+
 final class DDEVStoreTests: XCTestCase {
     @MainActor
     func testFailedDescriptionInvalidatesActionsUntilFreshDetailsArrive() async throws {
@@ -90,15 +99,6 @@ final class DDEVStoreTests: XCTestCase {
         XCTAssertTrue(store.confirmationIsCurrent(.restore(snapshot: "A"), project: store.selected))
         await store.perform(.restore(snapshot: "A"), project: shop)
         XCTAssertEqual(try fixture.commands, [])
-    }
-
-    @MainActor
-    private func waitForDetails(_ store: DDEVStore) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while store.loadingDetails && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertFalse(store.loadingDetails)
     }
 
     private struct DetailFixture {

@@ -154,7 +154,7 @@ explain_status_255() {
 
 # Run in a subshell so rsync can use the checked directory directly.
 enter_upload_directory() {
-    local index=$1 path=${upload_directories[$1]} ancestor=. other
+    local index=$1 path=${upload_directories[$1]} ancestor=. other metadata physical
     cd -P -- "$project_root/$path" 2>/dev/null \
         || die "$path does not exist. Run ddev restart or create the directory."
     [[ ! . -ef "$project_root" ]] || die "Upload directory '$path' resolves to the project root."
@@ -171,6 +171,16 @@ enter_upload_directory() {
             fi
         done
         ancestor+=/..
+    done
+    # A metadata link can also point beneath an otherwise valid upload directory.
+    for metadata in "$project_root/.git" "$project_root/.ddev"; do
+        [[ -L "$metadata" ]] || continue
+        physical=$(realpath "$metadata") && [[ "$physical" -ef "$metadata" ]] \
+            || die "Could not resolve protected project metadata: $metadata."
+        while [[ -n "$physical" && "$physical" != / ]]; do
+            [[ ! . -ef "$physical" ]] || die "Upload directory '$path' contains protected project metadata."
+            physical=${physical%/*}
+        done
     done
 }
 

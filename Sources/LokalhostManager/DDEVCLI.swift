@@ -225,8 +225,7 @@ struct DDEVCLI {
             // Newer DDEV versions also list snapshots belonging to sibling worktrees.
             if let path = entry["Path"], path as? String != name { return false }
             if let root = entry["SourceRoot"], LocalVolumes().resolveLocalPath(root as? String ?? "") != directory.path { return false }
-            if let size = entry["Size"], (size as? Int ?? 0) <= 0 { return false }
-            return true
+            return DDEVDetails.snapshotHasContent(entry)
         }) else {
             throw ManagerError("DDEV did not list a nonempty local snapshot named \(name) for \(project.name).\(consequence)")
         }

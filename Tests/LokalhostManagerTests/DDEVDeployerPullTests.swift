@@ -133,11 +133,7 @@ final class DDEVDeployerPullTests: XCTestCase {
         func createSnapshot(_ outcome: String) async throws {
             try fixture.write(outcome, to: "snapshot-result")
             await store.perform(.snapshot, project: fixture.project)
-            let deadline = ContinuousClock.now + .seconds(5)
-            while store.loadingDetails && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertFalse(store.loadingDetails)
+            try await waitForDetails(store)
         }
 
         for outcome in ["warning", "skipped", "missing", "old", "sibling", "empty"] {
@@ -147,6 +143,8 @@ final class DDEVDeployerPullTests: XCTestCase {
             XCTAssertTrue(error.contains(expected), error)
             if outcome == "warning" { XCTAssertTrue(error.contains("Disk is full"), error) }
             XCTAssertEqual(store.output, "Create Snapshot · shop\n" + error)
+            XCTAssertEqual(store.outputForDisplay, store.output)
+            if outcome == "empty" { XCTAssertNil(store.details?.latestSnapshot) }
             XCTAssertFalse(error.contains("Import"), error)
         }
 
@@ -156,6 +154,8 @@ final class DDEVDeployerPullTests: XCTestCase {
         XCTAssertTrue(name.hasPrefix("manual-"), name)
         XCTAssertEqual(store.details?.latestSnapshotDescription, name)
         XCTAssertEqual(store.output, "Create Snapshot · shop\nCreated database snapshot " + name)
+        store.report("Project details unavailable")
+        XCTAssertEqual(store.outputForDisplay, "Project details unavailable\n\n" + store.output)
     }
 
     @MainActor

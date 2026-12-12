@@ -84,7 +84,7 @@ int capture_managed_command(const char *capacity, const char *command, const cha
     long limit = strtol(capacity, &end, 10);
     if (*end || limit < 1 || limit > INT_MAX) return capture_error;
 
-    int folder = open(run_folder, O_DIRECTORY | O_NOFOLLOW | O_RDONLY);
+    int folder = open(run_folder, O_DIRECTORY | O_NOFOLLOW_ANY | O_RDONLY);
     if (folder < 0) return capture_error;
     const char *separator = strrchr(run_folder, '/');
     if (separator == NULL || separator[1] == '\0') return capture_error;
@@ -94,10 +94,10 @@ int capture_managed_command(const char *capacity, const char *command, const cha
     int queue = kqueue();
     if (queue < 0) return capture_error;
     for (int i = 0; i < 2; i++) {
-        const char *name = i == 0 ? "stdout.log" : "stderr.log";
+        const char *name = i == 0 ? MANAGED_STDOUT_LOG : MANAGED_STDERR_LOG;
         streams[i].file = openat(folder, name, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
         if (streams[i].file < 0 ||
-            fsetxattr(streams[i].file, "de.lokalhost-manager.capture-v1", run, strlen(run), 0, XATTR_CREATE) < 0 ||
+            fsetxattr(streams[i].file, MANAGED_CAPTURE_MARKER, run, strlen(run), 0, XATTR_CREATE) < 0 ||
             pipe(streams[i].pipe) < 0) return capture_error;
         EV_SET(&changes[i], streams[i].pipe[0], EVFILT_READ, EV_ADD, 0, 0, &streams[i]);
     }

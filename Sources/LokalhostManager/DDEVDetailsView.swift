@@ -195,7 +195,7 @@ struct DDEVDetailsView: View {
     }
 
     private func addons(_ details: DDEVDetails) -> some View {
-        let updates = details.addons.filter { $0.latestVersion != nil }
+        let updates = details.addonUpdates
         return section("Add-ons", icon: "puzzlepiece.extension") {
             if details.addons.isEmpty {
                 Text(loading ? "Checking installed add-ons…" : "None installed.").foregroundStyle(.secondary)

@@ -48,7 +48,7 @@ Select a running TYPO3 project and choose **Pull from Deployer…**. Select a so
 
 Database imports default to taking a local DDEV snapshot first. The app stops the import unless DDEV confirms the snapshot and lists it in the selected project. Back up uploaded files separately. The source data is copied without anonymization.
 
-Localhost Manager includes a local patch to the v3.0.1 provider. Before mirroring any files, it checks that each upload folder resolves to a separate directory inside the project, outside `.git` and `.ddev`. It rejects duplicate or nested targets, including aliases through symlinks or differences in capitalization on case-insensitive volumes. All source folders must exist.
+Localhost Manager includes a local patch to the v3.0.1 provider. Before mirroring any files, it checks that each upload folder resolves to a separate directory inside the project. It protects `.git` and `.ddev`, including when either points into an upload folder. It rejects duplicate or nested targets, including aliases through symlinks or differences in capitalization on case-insensitive volumes. All source folders must exist.
 
 DDEV can clear `.ddev/.downloads` on every pull. Before starting, use **Save Dump As…** to keep an existing dump. Its source is unknown. After a download, the app offers only the new file from that successful transfer. If the provider needs reinstalling, the app stops when it finds customized files or an unrecognized add-on manifest.
 

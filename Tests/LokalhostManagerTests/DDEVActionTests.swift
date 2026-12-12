@@ -155,6 +155,10 @@ final class DDEVActionTests: XCTestCase {
         if ($reconnected) { print "new stream\n"; exit; }
         print "stdout marker\n";
         print STDERR "stderr marker\n";
+        until (-e "flush") { select undef, undef, undef, 0.001 }
+        print "last batch\n";
+        open(my $sent, ">", "sent") or die;
+        close $sent;
         sleep 15;
         """)
         let stream = DDEVLogStream()
@@ -166,9 +170,20 @@ final class DDEVActionTests: XCTestCase {
         }
         XCTAssertTrue(stream.text.contains("stdout marker\nstderr marker"), stream.status)
         XCTAssertTrue(stream.running)
+        try Data().write(to: folder.appendingPathComponent("flush"))
+        // Keep the main actor occupied so Stop precedes publication of the final batch.
+        let written = folder.appendingPathComponent("sent")
+        let writeDeadline = ContinuousClock.now + .seconds(2)
+        while !FileManager.default.fileExists(atPath: written.path), ContinuousClock.now < writeDeadline { usleep(1_000) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: written.path))
         stream.stop()
         XCTAssertFalse(stream.running)
-        XCTAssertTrue(stream.text.contains("stdout marker"))
+        let stopDeadline = ContinuousClock.now + .seconds(2)
+        while !stream.text.contains("last batch"), ContinuousClock.now < stopDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(stream.text.hasSuffix("last batch\n"))
+        XCTAssertEqual(stream.status, "Log stream stopped.")
 
         stream.start(cli: cli, project: project)
         try await waitForEnd(stream)

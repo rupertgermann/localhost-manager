@@ -11,7 +11,7 @@ Build and package the app locally on a Mac with Xcode. Use GitHub CLI with acces
    env LOKALHOST_TEST_LAUNCHD=1 swift test
    ```
 
-   Confirm that the suite reports zero failures and zero skipped tests. The `launchd` tests require a logged-in macOS user session. The case-alias test needs a temporary directory on a case-insensitive volume.
+   Check the test report for failures. If the `launchd` tests were skipped, run the command in a logged-in macOS user session. If the case-alias test was skipped, set `TMPDIR` to a directory on a case-insensitive volume and rerun it.
 
 3. Build and verify a universal app. The script assembles a fresh bundle in a temporary directory under `build/` and replaces `build/Localhost Manager.app` only after signing and verification succeed. For a single architecture, pass just one `--arch` option or omit it to use the Mac’s native architecture.
 

@@ -94,6 +94,11 @@ final class DDEVStore: ObservableObject {
 
     func report(_ message: String) { error = message }
 
+    var outputForDisplay: String {
+        guard let error, !error.isEmpty, !output.contains(error) else { return output }
+        return output.isEmpty ? error : error + "\n\n" + output
+    }
+
     // A confirmation can outlive the details that supplied its arguments.
     func confirmationIsCurrent(_ action: DDEVAction, project: DDEVProject?) -> Bool {
         let ready = inventoryAvailable && !loading && !loadingDetails && project != nil && project == selected
@@ -101,7 +106,7 @@ final class DDEVStore: ObservableObject {
         case .restore(let snapshot):
             return ready && details?.hasDatabase == true && details?.latestSnapshot == snapshot
         case .updateAddons(let names):
-            return ready && !names.isEmpty && details?.addons.filter { $0.latestVersion != nil }.map(\.repository) == names
+            return ready && !names.isEmpty && details?.addonUpdates.map(\.repository) == names
         default:
             return true
         }
