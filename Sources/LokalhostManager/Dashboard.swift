@@ -314,11 +314,7 @@ private struct LocalServicesDashboard: View {
                 }
             }.disabled(action != nil || error != nil || !store.ready || row.controlError != nil || store.inventory.visibility != .current)
                 .help(row.controlError ?? "")
-            if let state = row.managed, state.isRunning || row.listener == nil {
-                ManagedLogsButton(name: row.name, run: state.run)
-            } else {
-                ExternalServiceActions(row: row)
-            }
+            NativeLogsButton(row: row)
             Button("Edit") { editing = row }.disabled(!store.ready || action != nil)
         }
     }

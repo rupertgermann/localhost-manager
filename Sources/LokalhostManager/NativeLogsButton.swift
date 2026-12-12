@@ -1,33 +1,41 @@
 import SwiftUI
 
-struct ExternalServiceActions: View {
-    @State private var showingLogs = false
+struct NativeLogsButton: View {
+    @EnvironmentObject private var store: AppStore
     let row: ServiceRow
+    @State private var showing = false
+    @State private var stderr = false
 
-    var body: some View {
-        Button("Logs") { showingLogs = true }
-            .sheet(isPresented: $showingLogs) { FileLogView(title: row.name, path: row.record?.logPath) }
+    private var managedRun: ManagedRun? {
+        guard let state = row.managed, state.isRunning || row.listener == nil else { return nil }
+        return state.run
     }
-}
-
-struct FileLogView: View {
-    @Environment(\.dismiss) private var dismiss
-    let title: String
-    let path: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Logs · \(title)").font(.title2.bold())
-            FileLogContents(path: path)
-            HStack {
-                Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Logs") { showing = true }
+            .sheet(isPresented: $showing) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Logs · \(row.name)").font(.title2.bold())
+                    if managedRun != nil {
+                        Picker("Output", selection: $stderr) {
+                            Text("stdout").tag(false)
+                            Text("stderr").tag(true)
+                        }.pickerStyle(.segmented)
+                    }
+                    let path = managedRun.map {
+                        ManagedJobs(directory: store.dataDirectory).log($0, stderr: stderr).path
+                    } ?? row.record?.logPath
+                    FileLogContents(path: path).id(path)
+                    HStack {
+                        Spacer()
+                        Button("Close") { showing = false }.keyboardShortcut(.cancelAction)
+                    }
+                }.padding(20).frame(width: 620, height: 410)
             }
-        }.padding(20).frame(width: 620, height: 410)
     }
 }
 
-struct FileLogContents: View {
+private struct FileLogContents: View {
     let path: String?
     @State private var content: FileLog?
     @State private var revision = 0
@@ -58,6 +66,6 @@ struct FileLogContents: View {
             content = nil
             let result = await Task.detached { FileLog.read(path: path) }.value
             if !Task.isCancelled { content = result }
-        }.id(path)
+        }
     }
 }
