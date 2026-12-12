@@ -148,7 +148,7 @@ struct ManagedJobs {
             predecessor = try await stopManaged(shown, current: state, listeners: listeners, file: guardFile)
         } else {
             guard state?.isRunning != true, let listener = row.listener, let identity = listener.identity,
-                  action == .stop || identity == service.lastIdentity else {
+                  identity == service.lastIdentity else {
                 throw ManagerError("The process identity is unclear. Confirm the current service again.")
             }
             predecessor = try await stopExternal(listener, identity, restarting: action == .restart, file: guardFile)

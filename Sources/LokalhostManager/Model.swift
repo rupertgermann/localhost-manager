@@ -52,7 +52,11 @@ struct ServiceRow: Identifiable {
             managed?.listeners.contains(where: { LocalListener.isDockerForwarder($0.executable) }) == true {
             return LocalListener.dockerControlError
         }
-        return listener?.controlError
+        if let error = listener?.controlError { return error }
+        if let record, let listener, managed?.isRunning != true, listener.identity != record.lastIdentity {
+            return "Use Edit and Save to confirm this process before stopping it."
+        }
+        return nil
     }
 
     var id: String {
@@ -150,12 +154,19 @@ struct Catalog: Codable {
             rows.append(ServiceRow(record: record, listener: state.listeners.first, projectID: record.projectID ?? project(for: record.directory), managed: state))
         }
         let external = listeners.filter { $0.identity.map { !claimed.contains($0) } ?? true }
+        let activeIdentities = Set(external.compactMap(\.identity))
         for listener in external {
             var record = services.first { !used.contains($0.id) && $0.lastIdentity != nil && $0.lastIdentity == listener.identity }
             if record == nil, let directory = listener.directory, let executable = listener.executable {
                 let candidates = services.filter { $0.directory == directory && $0.executable == executable }
                 let siblings = listeners.filter { $0.directory == directory && $0.executable == executable }
-                if candidates.count == 1 && siblings.count == 1 && !used.contains(candidates[0].id) { record = candidates[0] }
+                if candidates.count == 1, siblings.count == 1, let candidate = candidates.first,
+                   !used.contains(candidate.id), candidate.lastIdentity.map(activeIdentities.contains) != true {
+                    let known = (candidate.externalPorts ?? []).union(managed[candidate.id]?.observedBindings ?? [])
+                    if known.isEmpty || Set(known.map(\.port)) == Set(listener.bindings.map(\.port)) {
+                        record = candidate
+                    }
+                }
             }
             if let record { used.insert(record.id) }
             rows.append(ServiceRow(record: record, listener: listener, projectID: record?.projectID ?? project(for: listener.directory), managed: record.flatMap { managed[$0.id] }))
