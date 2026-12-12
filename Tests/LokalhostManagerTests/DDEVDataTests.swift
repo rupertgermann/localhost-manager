@@ -33,11 +33,60 @@ final class DDEVDataTests: XCTestCase {
         XCTAssertEqual(disabled.services[0].url?.absoluteString, "http://127.0.0.2:30001")
     }
 
-    func testNewestSnapshotIsExactTargetAndRegistryCannotOfferAnOlderRelease() {
-        var details = DDEVDetails(raw: [:])
-        details.recordSnapshots([["Path": "/other/.ddev/db_snapshots/one.gz", "Label": "one (other worktree)", "Created": "2026-12-01T10:00:00Z"]])
-        XCTAssertEqual(details.latestSnapshot, "/other/.ddev/db_snapshots/one.gz")
-        XCTAssertEqual(details.latestSnapshotDescription, "one (other worktree) · 2026-12-01")
+    func testRestoreUsesTheDisplayedSnapshotAcrossDDEVVersions() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: folder) }
+        let config = folder.appendingPathComponent(".ddev/config.yaml")
+        try files.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "name: shop\n".write(to: config, atomically: true, encoding: .utf8)
+        let ddev = folder.appendingPathComponent("ddev")
+        try #"""
+        #!/bin/sh
+        case "$1 $2" in
+          "describe -j") printf '{"raw":{"name":"shop","approot":"%s","dbinfo":{}}}\n' "$PWD" ;;
+          "snapshot --list") cat snapshots.json ;;
+          "snapshot restore") printf '%s\n' "$@" ;;
+          "add-on list") echo '{"raw":[]}' ;;
+          *) exit 1 ;;
+        esac
+        """#.write(to: ddev, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ddev.path)
+        let project = try DDEVProject(row: ["name": "shop", "status": "stopped", "approot": folder.path])
+        let cli = DDEVCLI(executable: ddev.path)
+        let path = "/other worktree/.ddev/db_snapshots/one.gz"
+        let created = "2026-12-01T10:00:00Z"
+        for (latest, label, target) in [
+            (["Name": "one", "Created": created], "one", "one"),
+            (["Path": path, "Name": "one", "Label": "one (other worktree)", "Created": created], "one (other worktree)", path),
+            (["Path": path, "Name": "one", "Label": "", "Created": created], path, path)
+        ] {
+            let response = ["raw": ["shop": [latest, ["Name": "older"]]]]
+            try JSONSerialization.data(withJSONObject: response).write(to: folder.appendingPathComponent("snapshots.json"))
+            let details = try await cli.details(for: project)
+            XCTAssertEqual(details.latestSnapshotDescription, "\(label) · 2026-12-01")
+            XCTAssertEqual(details.settings.first { $0.label == "Snapshots" }?.value, "2 · Latest \(label) · 2026-12-01")
+            let action = DDEVAction.restore(snapshot: try XCTUnwrap(details.latestSnapshot))
+            let arguments = try await cli.run(action.arguments(projectName: project.name), directory: folder)
+            XCTAssertEqual(arguments, "snapshot\nrestore\n--\n\(target)")
+        }
+    }
+
+    func testRestoreRejectsAnInvalidOrAmbiguousLatestSnapshot() {
+        let invalid: [[String: Any]] = [
+            ["Label": "no target"], ["Name": ""], ["Name": "  "], ["Name": "bad\0name"],
+            ["Name": "../other"], ["Name": "duplicate"], ["Path": "", "Name": "shop"],
+            ["Path": "bad\0path", "Name": "shop"], ["Path": NSNull(), "Name": "shop"]
+        ]
+        for latest in invalid {
+            var details = DDEVDetails(raw: [:])
+            details.recordSnapshots([latest, ["Name": "duplicate"]])
+            XCTAssertNil(details.latestSnapshot, "\(latest)")
+            XCTAssertNil(details.latestSnapshotDescription, "\(latest)")
+        }
+    }
+
+    func testRegistryCannotOfferAnOlderRelease() {
         var addon = DDEVAddon(name: "Redis", version: "v2.10.0", repository: "ddev/ddev-redis")
         addon.checkRelease("v2.9.4")
         XCTAssertNil(addon.latestVersion)
