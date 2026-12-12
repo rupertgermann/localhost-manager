@@ -24,13 +24,30 @@ final class DDEVDeployerDumpTests: XCTestCase {
         try files.linkItem(at: destination, to: oldLink)
         XCTAssertThrowsError(try source.save(to: destination, replacing: nil))
         XCTAssertEqual(try Data(contentsOf: destination), oldData)
-        let confirmed = try XCTUnwrap(DumpFileIdentity(at: destination))
+        let confirmed = try XCTUnwrap(DumpFileVersion(at: destination))
         try source.save(to: destination, replacing: confirmed)
         XCTAssertEqual(try Data(contentsOf: destination), sql)
         XCTAssertEqual(try Data(contentsOf: oldLink), oldData)
         XCTAssertThrowsError(try source.save(to: destination, replacing: confirmed))
-        XCTAssertThrowsError(try source.save(to: dump, replacing: DumpFileIdentity(at: dump)))
+        XCTAssertThrowsError(try source.save(to: dump, replacing: DumpFileVersion(at: dump)))
         XCTAssertEqual(try Data(contentsOf: dump), sql)
+
+        let timestamp = Date(timeIntervalSince1970: ceil(Date().timeIntervalSince1970))
+        for (text, offset) in [("longer export", 0.0), ("new export", 0.25)] {
+            try oldData.write(to: destination)
+            try files.setAttributes([.modificationDate: timestamp], ofItemAtPath: destination.path)
+            let beforeEdit = try XCTUnwrap(DumpFileVersion(at: destination))
+            let edited = Data(text.utf8)
+            let writer = try FileHandle(forWritingTo: destination)
+            try writer.write(contentsOf: edited)
+            try writer.close()
+            try files.setAttributes([.modificationDate: timestamp.addingTimeInterval(offset)], ofItemAtPath: destination.path)
+
+            XCTAssertThrowsError(try source.save(to: destination, replacing: beforeEdit)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("Choose Save Dump As… again"))
+            }
+            XCTAssertEqual(try Data(contentsOf: destination), edited)
+        }
     }
 
     func testSaveRejectsDownloadsAndItsSubdirectoriesThroughSymlinks() throws {
