@@ -60,6 +60,38 @@ final class CatalogTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.listener?.pid == 12 }?.workingDirectories, [])
     }
 
+    func testAddProjectRejectsDuplicateFoldersAndPreservesServiceAssignments() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("Website")
+        let child = folder.appendingPathComponent("Frontend")
+        let link = root.appendingPathComponent("Link")
+        let file = root.appendingPathComponent("catalog.json")
+        try files.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createSymbolicLink(at: link, withDestinationURL: folder)
+
+        let service = ServiceRecord(name: "Web", directory: child.path)
+        let catalog = try Catalog(services: [service]).addingProject(name: "Site", directory: folder.path)
+        try catalog.write(to: file)
+        let site = try XCTUnwrap(catalog.projects.first)
+        var duplicates = [folder, link]
+        let dataVolume = URL(fileURLWithPath: "/System/Volumes/Data" + site.directory)
+        if files.fileExists(atPath: dataVolume.path) { duplicates.append(dataVolume) }
+        for directory in duplicates {
+            XCTAssertThrowsError(try catalog.addingProject(name: "Copy", directory: directory.path).write(to: file)) {
+                XCTAssertTrue($0.localizedDescription.contains(site.name))
+            }
+        }
+
+        let saved = try Catalog.read(from: file)
+        XCTAssertEqual(saved.projects.map(\.id), [site.id])
+        XCTAssertEqual(saved.rows(for: []).first?.projectID, site.id)
+        let nested = try saved.addingProject(name: "Frontend", directory: child.path)
+        XCTAssertEqual(nested.projects.count, 2)
+        XCTAssertEqual(nested.rows(for: []).first?.projectID, nested.projects.last?.id)
+    }
+
     func testExistingProjectAndServiceUseTheSamePhysicalDirectoryAsTheListener() throws {
         let name = "lokalhost-path-" + UUID().uuidString
         let folder = URL(fileURLWithPath: "/private/tmp/" + name)
