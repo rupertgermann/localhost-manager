@@ -81,7 +81,13 @@ final class DDEVActionTests: XCTestCase {
         var initial = DDEVConfigValues()
         initial.name = "shop"
         var edit = initial
-        for docroot in ["internal", "internal/public"] {
+        var accepted = ["internal", "internal/public"]
+        let dataVolume = "/System/Volumes/Data" + physicalDirectory(web.path)
+        if files.fileExists(atPath: dataVolume) {
+            try files.createSymbolicLink(atPath: project.path + "/alias", withDestinationPath: dataVolume)
+            accepted += ["alias", "alias/public"]
+        }
+        for docroot in accepted {
             edit.docroot = docroot
             XCTAssertEqual(try edit.arguments(comparedTo: initial, directory: project),
                            ["config", "--auto", "--docroot=" + docroot])

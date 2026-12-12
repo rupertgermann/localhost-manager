@@ -39,16 +39,23 @@ struct DDEVConfigValues: Equatable {
         guard components.first != "/", !docroot.contains("\0"), !components.contains("..") else { return false }
         let volumes = LocalVolumes()
         guard let root = volumes.resolveLocalPath(directory.path) else { return false }
+        let project = URL(fileURLWithPath: root, isDirectory: true)
         var parent = root
         for component in components {
-            guard let path = volumes.resolveLocalPath(parent + "/" + component),
-                  path == root || path.utf8.starts(with: (root + "/").utf8) else { return false }
+            guard let path = volumes.resolveLocalPath(parent + "/" + component) else { return false }
 
             // resolveLocalPath leaves both missing entries and dangling links unchanged.
             // Only a missing entry below the verified parent can be created safely.
             var entry = stat()
             guard lstat(path, &entry) == 0 else { return errno == ENOENT }
             guard entry.st_mode & S_IFMT == S_IFDIR else { return false }
+            // A directory on the macOS data volume can have two different real paths.
+            var relationship = FileManager.URLRelationship.other
+            do {
+                try FileManager.default.getRelationship(&relationship, ofDirectoryAt: project,
+                                                        toItemAt: URL(fileURLWithPath: path, isDirectory: true))
+            } catch { return false }
+            guard relationship == .same || relationship == .contains else { return false }
             parent = path
         }
         return true
