@@ -84,6 +84,44 @@ final class CatalogTests: XCTestCase {
         XCTAssertEqual(catalog.docker?.first?.directory, folder.path)
     }
 
+    func testNewServerOnDifferentPortDoesNotTakeOverSavedService() throws {
+        let api = ServiceRecord(name: "API", directory: "/work/site", executable: "/bin/node",
+                                lastIdentity: ProcessIdentity(pid: 42, uid: 501, seconds: 10, microseconds: 2),
+                                externalPorts: [HostBinding(family: "IPv4", host: "127.0.0.1", port: 3000)])
+        let storybook = LocalListener(pid: 43, name: "Storybook",
+                                      identity: ProcessIdentity(pid: 43, uid: 501, seconds: 11, microseconds: 0),
+                                      directory: api.directory, executable: api.executable,
+                                      bindings: [HostBinding(family: "IPv4", host: "127.0.0.1", port: 6006)])
+
+        let rows = Catalog(services: [api]).rows(for: [storybook])
+        XCTAssertEqual(rows.count, 2)
+        let saved = try XCTUnwrap(rows.first { $0.record?.id == api.id })
+        XCTAssertEqual(saved.name, "API")
+        XCTAssertNil(saved.listener)
+        let other = try XCTUnwrap(rows.first { $0.listener?.identity == storybook.identity })
+        XCTAssertEqual(other.name, "Storybook")
+        XCTAssertNil(other.record)
+        XCTAssertEqual(other.bindings.map(\.port), [6006])
+    }
+
+    func testConfirmedProcessKeepsItsServiceWhenAnotherProcessUsesItsOldDirectoryAndPort() throws {
+        let binding = HostBinding(family: "IPv4", host: "127.0.0.1", port: 3000)
+        let identity = ProcessIdentity(pid: 42, uid: getuid(), seconds: 10, microseconds: 2)
+        let api = ServiceRecord(name: "API", directory: "/work/site", executable: "/bin/node",
+                                lastIdentity: identity, externalPorts: [binding])
+        let other = LocalListener(pid: 43, name: "node",
+                                  identity: ProcessIdentity(pid: 43, uid: getuid(), seconds: 11, microseconds: 0),
+                                  directory: api.directory, executable: api.executable, bindings: [binding])
+        let current = LocalListener(pid: 42, name: "node", identity: identity,
+                                    directory: "/work/site/api", executable: api.executable,
+                                    bindings: [HostBinding(family: "IPv4", host: "127.0.0.1", port: 3100)])
+
+        let rows = Catalog(services: [api]).rows(for: [other, current])
+        let saved = try XCTUnwrap(rows.first { $0.record?.id == api.id })
+        XCTAssertEqual(saved.listener?.identity, identity)
+        XCTAssertNil(saved.controlError)
+    }
+
     func testManualAssignmentSurvivesRefreshAndDoesNotClaimAnotherServiceSharingItsPort() throws {
         let project = Project(name: "Website", directory: "/work/site")
         let alternate = Project(name: "Werkzeuge", directory: "/tools")

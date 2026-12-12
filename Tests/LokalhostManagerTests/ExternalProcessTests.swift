@@ -2,6 +2,44 @@ import XCTest
 @testable import LokalhostManager
 
 final class ExternalProcessTests: XCTestCase {
+    func testStopForSavedServiceRequiresConfirmationOfReplacementProcess() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let jobs = ManagedJobs(directory: directory)
+        let original: LocalListener
+        do {
+            let first = try ListenerFixture()
+            defer { first.close() }
+            let listeners = try await ListenerInventory.scan().listeners
+            original = try XCTUnwrap(listeners.first { $0.pid == first.process.processIdentifier })
+        }
+        var api = ServiceRecord(name: "API", directory: original.directory, executable: original.executable,
+                                lastIdentity: original.identity, externalPorts: Set(original.bindings))
+        let second = try ListenerFixture()
+        defer { second.close() }
+        let listeners = try await ListenerInventory.scan().listeners
+        let replacement = try XCTUnwrap(listeners.first { $0.pid == second.process.processIdentifier })
+        XCTAssertEqual(original.directory, replacement.directory)
+        XCTAssertEqual(original.executable, replacement.executable)
+        XCTAssertNotEqual(original.identity, replacement.identity)
+
+        // Even a stale or misassigned row must not authorize Stop.
+        let unconfirmed = ServiceRow(record: api, listener: replacement)
+        XCTAssertNotNil(unconfirmed.controlError)
+        do {
+            try await jobs.perform(.stop, row: unconfirmed)
+            XCTFail("Stop terminated another service")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("confirm"), error.localizedDescription) }
+        XCTAssertTrue(second.process.isRunning)
+
+        api.lastIdentity = replacement.identity
+        let rows = Catalog(services: [api]).rows(for: [replacement])
+        let confirmed = try XCTUnwrap(rows.first { $0.record?.id == api.id })
+        XCTAssertNil(confirmed.controlError)
+        try await jobs.perform(.stop, row: confirmed)
+        try second.waitForExit()
+    }
+
     func testDockerForwarderCannotBeStoppedOrRestartedThroughNativeActions() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
