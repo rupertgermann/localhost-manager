@@ -134,6 +134,30 @@ struct Catalog: Codable {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return Catalog() }
     }
 
+    func addingProject(name: String, directory: String) throws -> Catalog {
+        let path = (directory as NSString).expandingTildeInPath
+        let volumes = LocalVolumes()
+        guard let folder = volumes.resolveLocalPath(path) else {
+            throw ManagerError("Choose a project folder on a local filesystem.")
+        }
+        var selected = stat()
+        guard folder.hasPrefix("/"), stat(folder, &selected) == 0, selected.st_mode & S_IFMT == S_IFDIR else {
+            throw ManagerError("Choose an existing project folder.")
+        }
+        // A macOS data volume can expose the same directory under two canonical paths.
+        for project in projects {
+            var existing = stat()
+            guard let local = volumes.resolveLocalPath(project.directory), local.hasPrefix("/"),
+                  stat(local, &existing) == 0 else { continue }
+            if selected.st_dev == existing.st_dev, selected.st_ino == existing.st_ino {
+                throw ManagerError("This folder already belongs to “\(project.name)”. Choose a different folder.")
+            }
+        }
+        var next = self
+        next.projects.append(Project(name: name.trimmingCharacters(in: .whitespacesAndNewlines), directory: folder))
+        return next
+    }
+
     func project(for directory: String?) -> UUID? {
         guard let directory else { return nil }
         let candidates = projects.filter {

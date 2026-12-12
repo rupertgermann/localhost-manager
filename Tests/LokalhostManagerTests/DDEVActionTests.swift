@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import LokalhostManager
 
@@ -92,12 +93,11 @@ final class DDEVActionTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testLogsShowBothStreamsBeforeExitAndStopOnRequest() async throws {
+    private func logFixture(_ output: String) throws -> (URL, DDEVCLI, DDEVProject) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let config = folder.appendingPathComponent(".ddev/config.yaml")
         try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
         try Data().write(to: config)
         let fixture = folder.appendingPathComponent("ddev")
         try """
@@ -107,28 +107,58 @@ final class DDEVActionTests: XCTestCase {
             print <$list>;
             exit;
         }
-        die unless "@ARGV" eq "logs -f -- shop" && -e ".ddev/config.yaml";
+        die unless "@ARGV" eq "logs -f --tail 200 -- shop" && -e ".ddev/config.yaml";
+        $| = 1;
+        \(output)
+        """.write(to: fixture, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
+        let cli = DDEVCLI(executable: fixture.path, environment: ["FIXTURE": folder.path])
+        let row = ["name": "shop", "approot": folder.path, "status": "running"]
+        try JSONSerialization.data(withJSONObject: ["raw": [row]]).write(to: folder.appendingPathComponent("list"))
+        return (folder, cli, try DDEVProject(row: row))
+    }
+
+    @MainActor
+    private func waitForEnd(_ stream: DDEVLogStream) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while stream.running && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(stream.running, stream.status)
+    }
+
+    @MainActor
+    func testLogsBatchBurstsAndShowTheFinalLineOnExit() async throws {
+        let (_, cli, project) = try logFixture("""
+        my $block = "x" x 32768;
+        print $block for 1..512;
+        print STDERR "final marker\n";
+        """)
+        let stream = DDEVLogStream()
+        defer { stream.stop() }
+        var updates = 0
+        let observation = stream.$text.dropFirst().sink { _ in updates += 1 }
+        defer { observation.cancel() }
+        stream.start(cli: cli, project: project)
+        try await waitForEnd(stream)
+        XCTAssertEqual(stream.status, "Log stream ended.")
+        XCTAssertTrue(stream.text.hasSuffix("final marker\n"))
+        XCTAssertEqual(stream.text.utf8.count, 512 * 1024)
+        XCTAssertLessThan(updates, 32)
+    }
+
+    @MainActor
+    func testLogsShowBothStreamsBeforeExitAndStopOnRequest() async throws {
+        let (folder, cli, project) = try logFixture("""
+        my $reconnected = -e "streams";
         open(my $calls, ">>", "streams") or die;
         print $calls "start\n";
         close $calls;
-        $| = 1;
+        if ($reconnected) { print "new stream\n"; exit; }
         print "stdout marker\n";
         print STDERR "stderr marker\n";
         sleep 15;
-        """.write(to: fixture, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
+        """)
         let stream = DDEVLogStream()
         defer { stream.stop() }
-        let cli = DDEVCLI(executable: fixture.path, environment: ["FIXTURE": folder.path])
-        let row: [String: String] = ["name": "shop", "approot": folder.path, "status": "running"]
-        let project = try DDEVProject(row: row)
-        let list = folder.appendingPathComponent("list")
-        func writeInventory(name: String) throws {
-            var current = row
-            current["name"] = name
-            try JSONSerialization.data(withJSONObject: ["raw": [current]]).write(to: list, options: .atomic)
-        }
-        try writeInventory(name: "shop")
         stream.start(cli: cli, project: project)
         let deadline = ContinuousClock.now + .seconds(4)
         while !stream.text.contains("stderr marker") && stream.running && ContinuousClock.now < deadline {
@@ -140,12 +170,16 @@ final class DDEVActionTests: XCTestCase {
         XCTAssertFalse(stream.running)
         XCTAssertTrue(stream.text.contains("stdout marker"))
 
-        try writeInventory(name: "replacement")
         stream.start(cli: cli, project: project)
-        let reconnectDeadline = ContinuousClock.now + .seconds(4)
-        while stream.running && ContinuousClock.now < reconnectDeadline { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertFalse(stream.running)
+        try await waitForEnd(stream)
+        XCTAssertEqual(stream.text, "new stream\n")
+        XCTAssertEqual(stream.status, "Log stream ended.")
+
+        let replacement = ["name": "replacement", "approot": folder.path, "status": "running"]
+        try JSONSerialization.data(withJSONObject: ["raw": [replacement]]).write(to: folder.appendingPathComponent("list"))
+        stream.start(cli: cli, project: project)
+        try await waitForEnd(stream)
         XCTAssertTrue(stream.status.contains("no longer available"), stream.status)
-        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("streams")), "start\n")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("streams")), "start\nstart\n")
     }
 }
