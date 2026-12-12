@@ -13,8 +13,6 @@ while (($#)); do
     esac
 done
 if ((${#arches[@]} == 0)); then arches=(""); fi
-bundle="build/Localhost Manager.app"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 binaries=()
 for arch in "${arches[@]}"; do
     args=("${options[@]}")
@@ -23,6 +21,14 @@ for arch in "${arches[@]}"; do
     bin=$(swift build "${args[@]}" --show-bin-path)
     binaries+=("$bin/LokalhostManager")
 done
+
+mkdir -p build
+staging=$(mktemp -d build/.app.XXXXXXXX)
+trap 'rm -rf "$staging"' EXIT
+name="Localhost Manager.app"
+bundle="$staging/$name"
+destination="build/$name"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 if ((${#binaries[@]} == 1)); then
     cp -X "${binaries[0]}" "$bundle/Contents/MacOS/LokalhostManager"
 else
@@ -41,4 +47,24 @@ fi
 codesign --force --options runtime --sign - "$bundle"
 codesign --verify --strict "$bundle"
 touch "$bundle"
-echo "$PWD/$bundle"
+
+# Swap on the same volume so even a failed replacement leaves the old app intact.
+# After a successful swap the exit trap removes the old app from staging.
+mode=install
+if [[ -e "$destination" || -L "$destination" ]]; then
+    if [[ -L "$destination" || ! -f "$destination/Contents/Info.plist" || ! -x "$destination/Contents/MacOS/LokalhostManager" ]]; then
+        echo "Refusing to replace an unexpected file or directory at $destination." >&2
+        exit 1
+    fi
+    mode=swap
+fi
+swift - "$bundle" "$destination" "$mode" <<'SWIFT'
+import Darwin
+let args = CommandLine.arguments
+let flag = args[3] == "swap" ? RENAME_SWAP : RENAME_EXCL
+guard renamex_np(args[1], args[2], UInt32(flag)) == 0 else {
+    perror("Installing verified app")
+    exit(1)
+}
+SWIFT
+echo "$PWD/$destination"
