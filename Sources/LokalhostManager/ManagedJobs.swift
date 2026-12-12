@@ -123,12 +123,14 @@ struct ManagedJobs {
         try JSONEncoder().encode(run).write(to: folder(run.serviceID).appendingPathComponent("current.json"), options: .atomic)
     }
 
-    func perform(_ action: ServiceAction, row: ServiceRow, services: [ServiceRecord] = []) async throws {
+    /// Returns a warning if a managed run stopped but its former ports are not confirmed free.
+    @discardableResult
+    func perform(_ action: ServiceAction, row: ServiceRow, services: [ServiceRecord] = []) async throws -> String? {
         if let error = row.controlError { throw ManagerError(error) }
         guard let service = row.record else {
             guard action == .stop, let listener = row.listener else { throw ManagerError("No confirmed start profile.") }
             try await ExternalProcess.stop(listener)
-            return
+            return nil
         }
         let home = folder(service.id)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -145,7 +147,7 @@ struct ManagedJobs {
             guard state?.isRunning != true else { throw ManagerError("This service is already running.") }
             predecessor = try previousExecution(service, state, listeners, services: services, file: guardFile)
         } else if let shown = row.managed, shown.isRunning {
-            predecessor = try await stopManaged(shown, current: state, listeners: listeners, file: guardFile)
+            predecessor = try await stopManaged(shown, current: state, listeners: listeners, restarting: action == .restart, file: guardFile)
         } else {
             guard state?.isRunning != true, let listener = row.listener, let identity = listener.identity,
                   action == .stop || identity == service.lastIdentity else {
@@ -154,10 +156,14 @@ struct ManagedJobs {
             predecessor = try await stopExternal(listener, identity, restarting: action == .restart, file: guardFile)
         }
         try predecessor.checkEnded()
-        try predecessor.checkPorts(try await ListenerInventory.currentListeners())
-        guard let configuration else { return }
+        do { try predecessor.checkPorts(try await ListenerInventory.currentListeners()) }
+        catch where action == .stop && row.managed?.isRunning == true {
+            return "Run stopped. \(error.localizedDescription)"
+        }
+        guard let configuration else { return nil }
         if let state, state.loaded, !state.isRunning { try bootout(state.run) }
         try launch(service.id, configuration)
+        return nil
     }
 
     private func previousExecution(_ service: ServiceRecord, _ state: ManagedStatus?, _ listeners: [LocalListener], services: [ServiceRecord], file: URL) throws -> Predecessor {
@@ -193,22 +199,25 @@ struct ManagedJobs {
         return previous
     }
 
-    private func stopManaged(_ shown: ManagedStatus, current state: ManagedStatus?, listeners: [LocalListener], file: URL) async throws -> Predecessor {
+    private func stopManaged(_ shown: ManagedStatus, current state: ManagedStatus?, listeners: [LocalListener],
+                             restarting: Bool, file: URL) async throws -> Predecessor {
         guard let state, let root = state.identity, root == shown.identity, shown.run.id == state.run.id else {
             throw ManagerError("The displayed run has changed.")
         }
         if state.listeners.contains(where: { LocalListener.isDockerForwarder($0.executable) }) {
             throw ManagerError(LocalListener.dockerControlError)
         }
-        for listener in shown.listeners {
-            guard state.listeners.contains(where: { $0.identity == listener.identity && Set($0.bindings) == Set(listener.bindings) }) else {
-                throw ManagerError("The listener or its bindings have changed.")
-            }
-        }
         let owned = Set(state.listeners.compactMap(\.identity))
         var previous = Predecessor(processes: try Predecessor.tree(root).union(owned), ports: shown.observedBindings.union(state.observedBindings))
         if getpgid(root.pid) == root.pid { previous.processGroup = root.pid }
-        try previous.checkPorts(listeners, excluding: owned)
+        if restarting {
+            for listener in shown.listeners {
+                guard state.listeners.contains(where: { $0.identity == listener.identity && Set($0.bindings) == Set(listener.bindings) }) else {
+                    throw ManagerError("The listener or its bindings have changed.")
+                }
+            }
+            try previous.checkPorts(listeners, excluding: owned)
+        }
         try JSONEncoder().encode(previous).write(to: file, options: .atomic)
         try bootout(state.run)
         let deadline = ContinuousClock.now + .seconds(8)
