@@ -160,6 +160,35 @@ final class DDEVStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoreRejectsSameLengthEditsInsideDirectorySnapshot() async throws {
+        let fixture = try DetailFixture()
+        defer { fixture.remove() }
+        let backup = fixture.directory.appendingPathComponent("shop/.ddev/db_snapshots/historical")
+        try FileManager.default.createDirectory(at: backup.appendingPathComponent("db"), withIntermediateDirectories: true)
+        try Data("10.2".utf8).write(to: backup.appendingPathComponent("db_mariadb_version.txt"))
+        let data = backup.appendingPathComponent("ibdata1")
+        let table = backup.appendingPathComponent("db/table.ibd")
+        for file in [data, table] {
+            try Data("snapshot".utf8).write(to: file)
+        }
+        try fixture.setResponse("historical")
+        let store = DDEVStore(cli: fixture.cli)
+        await store.refresh()
+        store.select("shop")
+        defer { store.select(nil) }
+        let shop = try XCTUnwrap(store.selected)
+        for file in [data, table] {
+            try await waitForDetails(store)
+            let confirmed = DDEVAction.restore(snapshot: try XCTUnwrap(store.details?.latestSnapshot))
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: Data("modified".utf8))
+            try handle.close()
+            await store.perform(confirmed, project: shop)
+            XCTAssertEqual(try fixture.commands, [], file.lastPathComponent)
+        }
+    }
+
+    @MainActor
     func testSwitchWhileCheckingRestoreInvalidatesConfirmationEvenAfterReturning() async throws {
         let fixture = try DetailFixture()
         defer { fixture.remove() }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The entry shown for confirmation, including the version of its backing file.
+/// The entry shown for confirmation, including the versions of its backing files.
 struct DDEVSnapshot: Equatable {
     let name: String
     let argument: String
@@ -10,6 +10,7 @@ struct DDEVSnapshot: Equatable {
     private let created: String?
     private let size: Int64
     private let fileVersion: DumpFileVersion
+    private let members: [String: DumpFileVersion]
 
     var summary: String {
         [label ?? listedPath ?? name, created.map { String($0.prefix(10)) }].compactMap { $0 }.joined(separator: " · ")
@@ -73,11 +74,13 @@ struct DDEVSnapshot: Equatable {
         guard volumes.resolveLocalPath(file) == file, lstat(file, &info) == 0 else { return nil }
         if info.st_mode & S_IFMT == S_IFDIR {
             guard allowDirectory, argument == name, file == sourceRoot + "/.ddev/db_snapshots/" + name,
-                  let total = Self.directorySnapshotSize(at: file, volumes: volumes) else { return nil }
-            size = total
+                  let contents = Self.directorySnapshot(at: file, volumes: volumes) else { return nil }
+            size = contents.size
+            members = contents.members
         } else {
             guard info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { return nil }
             size = info.st_size
+            members = [:]
         }
         guard listedSize == nil || listedSize == size else { return nil }
         fileVersion = DumpFileVersion(info)
@@ -101,9 +104,11 @@ struct DDEVSnapshot: Equatable {
     }
 
     // Historical directory snapshots contain the database version marker and the InnoDB data file.
-    private static func directorySnapshotSize(at directory: String, volumes: LocalVolumes) -> Int64? {
+    private static func directorySnapshot(at directory: String, volumes: LocalVolumes)
+        -> (size: Int64, members: [String: DumpFileVersion])? {
         var pending = [directory]
         var total: Int64 = 0
+        var members: [String: DumpFileVersion] = [:]
         var required = Set(["db_mariadb_version.txt", "ibdata1"])
         while let parent = pending.popLast() {
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent) else { return nil }
@@ -115,11 +120,12 @@ struct DDEVSnapshot: Equatable {
                 case S_IFDIR: pending.append(path)
                 case S_IFREG:
                     total += info.st_size
+                    members[String(path.dropFirst(directory.count + 1))] = DumpFileVersion(info)
                     if parent == directory && info.st_size > 0 { required.remove(name) }
                 default: return nil
                 }
             }
         }
-        return required.isEmpty ? total : nil
+        return required.isEmpty ? (total, members) : nil
     }
 }
