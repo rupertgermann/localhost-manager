@@ -211,7 +211,7 @@ private struct LocalServicesDashboard: View {
     }
 
     private func group(_ title: String, rows: [ServiceRow], containers: [DockerRow], project: Project? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             HStack {
                 Label(title, systemImage: "folder").font(.headline)
                 Spacer()
