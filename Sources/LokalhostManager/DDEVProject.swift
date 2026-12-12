@@ -59,6 +59,10 @@ struct DDEVAddon: Identifiable {
     let repository: String
     var latestVersion: String?
     var id: String { repository.isEmpty ? name : repository }
+    var githubURL: URL? {
+        guard repository.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+/#) != nil else { return nil }
+        return URL(string: "https://github.com/" + repository)
+    }
 
     mutating func checkRelease(_ latest: String?) {
         guard let latest, !latest.isEmpty, latest != version else { return }
@@ -68,7 +72,7 @@ struct DDEVAddon: Identifiable {
 }
 
 // DDEV accepts optional v prefixes and shortened versions. A non-version install (branch or SHA) can update to a release.
-private struct DDEVRelease: Comparable {
+struct DDEVRelease: Comparable {
     let numbers: [Int]
     let prerelease: [String]
 
