@@ -204,9 +204,11 @@ struct DDEVCLI {
         return snapshots
     }
 
-    func createVerifiedSnapshot(for project: DDEVProject, in directory: URL,
+    func createVerifiedSnapshot(for project: DDEVProject, in directory: URL, beforePull: Bool,
                                 onOutput: @escaping @MainActor @Sendable (String) -> Void) async throws -> String {
-        let name = "before-pull-" + UUID().uuidString.lowercased()
+        guard DDEVAction.validName(project.name) else { throw ManagerError("Select a registered DDEV project.") }
+        let name = (beforePull ? "before-pull-" : "manual-") + UUID().uuidString.lowercased()
+        let consequence = beforePull ? " Import stopped." : ""
         let success = "Created database snapshot " + name
         let output = try await run(["snapshot", "--name", name, "-j"], directory: directory) { text in
             if let message = Self.records(text).last?["msg"] as? String { onOutput(message) }
@@ -215,7 +217,7 @@ struct DDEVCLI {
         let records = Self.records(output)
         guard records.contains(where: { $0["level"] as? String == "info" && $0["msg"] as? String == success }) else {
             let reason = records.last?["msg"] as? String ?? output
-            throw ManagerError("DDEV did not confirm the database snapshot. Import stopped.\n" + reason)
+            throw ManagerError("DDEV did not confirm the database snapshot.\(consequence)\n" + reason)
         }
         let entries = try await snapshots(for: project, in: directory)
         guard entries.contains(where: { entry in
@@ -226,7 +228,7 @@ struct DDEVCLI {
             if let size = entry["Size"], (size as? Int ?? 0) <= 0 { return false }
             return true
         }) else {
-            throw ManagerError("Could not verify snapshot \(name) in \(project.name). Import stopped.")
+            throw ManagerError("DDEV did not list a nonempty local snapshot named \(name) for \(project.name).\(consequence)")
         }
         return success
     }

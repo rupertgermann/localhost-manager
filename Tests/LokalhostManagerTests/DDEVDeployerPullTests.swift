@@ -27,7 +27,7 @@ final class DDEVDeployerPullTests: XCTestCase {
             case "$1" in
               list) cat "$FIXTURE/inventory" ;;
               --version) cat "$FIXTURE/version" ;;
-              describe) printf '{"raw":{"name":"shop","approot":"%s"}}\n' "$FIXTURE" ;;
+              describe) printf '{"raw":{"name":"shop","approot":"%s","dbinfo":{}}}\n' "$FIXTURE" ;;
               add-on)
                 case "$2" in
                   get)
@@ -38,6 +38,10 @@ final class DDEVDeployerPullTests: XCTestCase {
                 esac ;;
               snapshot)
                 test . -ef "$FIXTURE"
+                if test "$#" -eq 1 && test "$(cat snapshot-result)" = warning; then
+                  echo 'Failed to snapshot shop: Disk is full' >&2
+                  exit 0
+                fi
                 if test "$2" = --list; then
                   test "$3" = -j
                   cat snapshots
@@ -73,6 +77,7 @@ final class DDEVDeployerPullTests: XCTestCase {
               *) exit 1 ;;
             esac
             """#, to: "ddev")
+            try write(#"{"raw":{"shop":[]}}"#, to: "snapshots")
             try write("success", to: "snapshot-result")
             try write(#"""
             #!/bin/sh
@@ -114,6 +119,43 @@ final class DDEVDeployerPullTests: XCTestCase {
                                              pull + "|--skip-db", pull + "|--skip-files|--skip-import"])
         XCTAssertEqual(try XCTUnwrap(fixture.project.deployerDump).url.lastPathComponent, "db.sql")
         XCTAssertTrue(store.output.contains(".ddev/.downloads/db.sql"))
+    }
+
+    @MainActor
+    func testManualSnapshotRequiresConfirmationAndNonemptyLocalEntryAfterReload() async throws {
+        let fixture = try Fixture(type: "php")
+        defer { fixture.remove() }
+        let store = DDEVStore(cli: fixture.cli)
+        await store.refresh()
+        store.select(fixture.project.id)
+        defer { store.select(nil) }
+
+        func createSnapshot(_ outcome: String) async throws {
+            try fixture.write(outcome, to: "snapshot-result")
+            await store.perform(.snapshot, project: fixture.project)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while store.loadingDetails && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertFalse(store.loadingDetails)
+        }
+
+        for outcome in ["warning", "skipped", "missing", "old", "sibling", "empty"] {
+            try await createSnapshot(outcome)
+            let error = try XCTUnwrap(store.error, outcome)
+            let expected = ["warning", "skipped"].contains(outcome) ? "did not confirm" : "nonempty local snapshot"
+            XCTAssertTrue(error.contains(expected), error)
+            if outcome == "warning" { XCTAssertTrue(error.contains("Disk is full"), error) }
+            XCTAssertEqual(store.output, "Create Snapshot · shop\n" + error)
+            XCTAssertFalse(error.contains("Import"), error)
+        }
+
+        try await createSnapshot("success")
+        XCTAssertNil(store.error, store.output)
+        let name = try XCTUnwrap(store.details?.latestSnapshot)
+        XCTAssertTrue(name.hasPrefix("manual-"), name)
+        XCTAssertEqual(store.details?.latestSnapshotDescription, name)
+        XCTAssertEqual(store.output, "Create Snapshot · shop\nCreated database snapshot " + name)
     }
 
     @MainActor

@@ -109,6 +109,9 @@ final class DDEVStore: ObservableObject {
             } else if let project {
                 directory = try await cli.validatedDirectory(for: project, requireRunning: action == .snapshot)
             } else { throw ManagerError("Select a DDEV project first.") }
+            if action == .snapshot, let project, let directory {
+                return try await cli.createVerifiedSnapshot(for: project, in: directory, beforePull: false, onOutput: update)
+            }
             if case let .xdebug(enabled) = action, let project {
                 return try await cli.setXdebug(enabled, for: project, onOutput: update)
             }
