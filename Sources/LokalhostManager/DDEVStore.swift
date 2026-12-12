@@ -59,6 +59,7 @@ final class DDEVStore: ObservableObject {
         } catch {
             guard revision == inventoryRevision, !Task.isCancelled else { return }
             inventoryAvailable = false
+            details = nil
             sharedHealth = []
             detailTask?.cancel()
             loadingDetails = false
@@ -84,15 +85,30 @@ final class DDEVStore: ObservableObject {
                 self?.loadingDetails = false
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                self.details = nil
                 self.loadingDetails = false
-                self.error = error.localizedDescription
+                self.error = [self.error, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
             }
         }
     }
 
     func report(_ message: String) { error = message }
 
+    // A confirmation can outlive the details that supplied its arguments.
+    func confirmationIsCurrent(_ action: DDEVAction, project: DDEVProject?) -> Bool {
+        let ready = inventoryAvailable && !loading && !loadingDetails && project != nil && project == selected
+        switch action {
+        case .restore(let snapshot):
+            return ready && details?.hasDatabase == true && details?.latestSnapshot == snapshot
+        case .updateAddons(let names):
+            return ready && !names.isEmpty && details?.addons.filter { $0.latestVersion != nil }.map(\.repository) == names
+        default:
+            return true
+        }
+    }
+
     func perform(_ action: DDEVAction, project: DDEVProject?) async {
+        guard confirmationIsCurrent(action, project: project) else { return }
         let title = [action.title, project?.name].compactMap { $0 }.joined(separator: " · ")
         await runAction(title) { [cli] update in
             let directory: URL?
@@ -114,6 +130,9 @@ final class DDEVStore: ObservableObject {
             }
             if case let .xdebug(enabled) = action, let project {
                 return try await cli.setXdebug(enabled, for: project, onOutput: update)
+            }
+            guard self.confirmationIsCurrent(action, project: project) else {
+                throw ManagerError("The selected DDEV project changed. Review its details and try again.")
             }
             let arguments = try action.arguments(projectName: project?.name)
             return try await cli.run(arguments, directory: directory, onOutput: update)

@@ -50,6 +50,49 @@ final class DDEVActionTests: XCTestCase {
         XCTAssertThrowsError(try edit.arguments(comparedTo: initial, directory: directory))
     }
 
+    func testDocrootUnderPrivateTmpBeforeAndAfterCreation() throws {
+        let project = URL(fileURLWithPath: "/private/tmp/\(UUID().uuidString)", isDirectory: true)
+        let files = FileManager.default
+        try files.createDirectory(at: project, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: project) }
+        var initial = DDEVConfigValues()
+        initial.name = "shop"
+        var edit = initial
+        edit.docroot = "public"
+
+        let expected = ["config", "--auto", "--docroot=public"]
+        XCTAssertEqual(try edit.arguments(comparedTo: initial, directory: project), expected)
+        try files.createDirectory(at: project.appendingPathComponent("public"), withIntermediateDirectories: false)
+        XCTAssertEqual(try edit.arguments(comparedTo: initial, directory: project), expected)
+    }
+
+    func testDocrootLinksMustResolveInsideTheProjectEvenForNewSubfolders() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = folder.appendingPathComponent("shop")
+        let web = project.appendingPathComponent("web")
+        try files.createDirectory(at: web, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        try files.createDirectory(at: folder.appendingPathComponent("shop-preview"), withIntermediateDirectories: false)
+        try files.createSymbolicLink(atPath: project.path + "/internal", withDestinationPath: "web")
+        try files.createSymbolicLink(atPath: project.path + "/external", withDestinationPath: "../shop-preview")
+        try files.createSymbolicLink(atPath: project.path + "/dangling", withDestinationPath: "../shop-preview/missing")
+
+        var initial = DDEVConfigValues()
+        initial.name = "shop"
+        var edit = initial
+        for docroot in ["internal", "internal/public"] {
+            edit.docroot = docroot
+            XCTAssertEqual(try edit.arguments(comparedTo: initial, directory: project),
+                           ["config", "--auto", "--docroot=" + docroot])
+        }
+        for docroot in ["external", "external/public", "external/\u{301}public", "dangling", "dangling/public",
+                        web.path, "new/../../shop-preview"] {
+            edit.docroot = docroot
+            XCTAssertThrowsError(try edit.arguments(comparedTo: initial, directory: project), docroot)
+        }
+    }
+
     private func logFixture(_ output: String) throws -> (URL, DDEVCLI, DDEVProject) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let config = folder.appendingPathComponent(".ddev/config.yaml")

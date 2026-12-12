@@ -165,7 +165,7 @@ struct DDEVDetailsView: View {
                     .disabled(!project.isRunning || !details.hasDatabase)
                 Button("Restore Latest Snapshot…") {
                     if let name = details.latestSnapshot { perform(.restore(snapshot: name)) }
-                }.disabled(details.latestSnapshot == nil || !details.hasDatabase)
+                }.disabled(loading || details.latestSnapshot == nil || !details.hasDatabase)
             }
         }.disabled(!canRunHere)
     }
@@ -216,7 +216,7 @@ struct DDEVDetailsView: View {
                 Spacer()
                 if !updates.isEmpty {
                     Button("Update Add-ons…") { perform(.updateAddons(names: updates.map(\.repository))) }
-                        .disabled(!canRunHere)
+                        .disabled(loading || !canRunHere)
                 }
             }
         }
