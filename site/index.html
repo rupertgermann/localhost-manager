@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Localhost Manager – Local services and DDEV projects on your Mac</title>
+<meta name="description" content="A free, open-source macOS app for local development. See what is using a port, start or stop services and DDEV projects, open their websites or jump to their folders.">
+<meta property="og:title" content="Localhost Manager – Local services and DDEV projects on your Mac">
+<meta property="og:description" content="Free and open source. See what is using a port, start or stop services and DDEV projects, take database snapshots and pull TYPO3 data from Deployer.">
+<meta property="og:url" content="https://rupertgermann.github.io/localhost-manager/">
+<meta property="og:image" content="https://rupertgermann.github.io/localhost-manager/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Localhost Manager app icon and window with local services">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://rupertgermann.github.io/localhost-manager/">
+<link rel="icon" href="apple-touch-icon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Localhost Manager",
+  "description": "A free, open-source macOS app for managing local development services and DDEV projects.",
+  "url": "https://rupertgermann.github.io/localhost-manager/",
+  "image": "https://rupertgermann.github.io/localhost-manager/og.jpg",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "macOS 14 or later",
+  "isAccessibleForFree": true,
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+  "sameAs": "https://github.com/rupertgermann/localhost-manager"
+}
+</script>
+<style>
+/* Layout and colors follow the Rowing Tracker project page. Fonts are served from this site, so the page makes no third-party requests. */
+@font-face { font-family: Inter; font-weight: 400 500; font-display: swap; src: url(fonts/inter-latin.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url(fonts/jetbrains-mono-latin.woff2) format("woff2"); }
+:root {
+  --teal: #14b8a6;
+  --orange: #f97316;
+  --bg: #050712;
+  --panel: #0c1020;
+  --raised: #151b2e;
+  --line: #1f2937;
+  --line-strong: #374151;
+  --text: #f9fafb;
+  --muted: #9ca3af;
+  --accent: #3b82f6;
+  --accent-text: #93c5fd;
+  --on-accent: #fff;
+  --sans: Inter, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+body { background: var(--bg); color: var(--text); font: 400 16px/1.5 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+a { color: inherit; text-decoration: none; }
+img { display: block; max-width: 100%; height: auto; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.wrap { width: min(1120px, 100% - 48px); margin-inline: auto; }
+.mono { font: 400 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+h1, h2 { font-weight: 500; letter-spacing: -.035em; line-height: 1; text-wrap: balance; }
+h1 { font-size: clamp(40px, 6.6vw, 84px); }
+h2 { font-size: clamp(32px, 4.6vw, 56px); }
+h3 { font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
+.lede { color: var(--muted); font-size: clamp(16px, 1.6vw, 19px); max-width: 62ch; text-wrap: pretty; }
+section { padding: clamp(72px, 10vw, 136px) 0 0; }
+.head { text-align: center; display: grid; gap: 20px; justify-items: center; margin-bottom: 56px; }
+.head > .mono::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--teal); margin-right: 10px; vertical-align: 1px; }
+code { font: 400 13px var(--mono); color: var(--accent-text); }
+
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 20px; border-radius: 24px; font-size: 15px; font-weight: 500; border: 1px solid var(--line-strong); transition: background .15s, border-color .15s, transform .15s; }
+.btn:hover { background: var(--raised); border-color: var(--muted); }
+.btn:active { transform: scale(.98); }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn.primary:hover { background: #2563eb; border-color: #2563eb; }
+.btn svg { width: 16px; height: 16px; }
+.cta { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+
+.nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 78%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+.nav .wrap { display: flex; align-items: center; height: 56px; gap: 32px; }
+.brand { display: flex; align-items: center; gap: 10px; font: 400 14px var(--mono); letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; padding-block: 9px; }
+.brand img { width: 26px; height: 26px; }
+.nav nav { display: flex; gap: 22px; margin-left: auto; }
+.nav nav a { color: var(--muted); font-size: 14px; line-height: 36px; white-space: nowrap; transition: color .15s; }
+.nav nav a:hover { color: var(--text); }
+.nav .btn { height: 34px; padding: 0 14px; font-size: 13px; }
+
+.hero { padding-top: clamp(40px, 6vw, 88px); position: relative; text-align: center; }
+.hero::before { content: ""; position: absolute; inset: 0 0 auto; height: 720px; z-index: -1;
+  background-image: linear-gradient(#ffffff0a 1px, transparent 1px), linear-gradient(90deg, #ffffff0a 1px, transparent 1px);
+  background-size: 64px 64px; background-position: 50% 0;
+  mask-image: radial-gradient(ellipse 70% 80% at 50% 0, #000 20%, transparent 75%); }
+.hero .wrap { display: grid; gap: 24px; justify-items: center; }
+.pill { display: inline-flex; align-items: center; gap: 10px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 24px; }
+.pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 10px var(--teal); }
+.hero .cta { margin-top: 8px; }
+
+.stage { position: relative; width: min(1120px, 100% - 32px); margin: clamp(48px, 6vw, 80px) auto 0; }
+.glow { position: absolute; inset: 4% 6% 10%; z-index: -1; border-radius: 50%; filter: blur(90px); opacity: .45;
+  background: conic-gradient(from 0deg, #3b82f6, var(--teal) 25%, #3b82f6 50%, #1e3a8a 75%, #3b82f6); animation: spin 28s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+.frame { border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden; background: var(--panel); box-shadow: 0 40px 120px -40px #000; }
+.frame-bar { display: flex; align-items: center; gap: 16px; padding: 0 14px; height: 44px; border-bottom: 1px solid var(--line); }
+.frame-bar .url { margin-right: auto; white-space: nowrap; }
+.tabs { display: flex; gap: 4px; }
+.tabs button { all: unset; cursor: pointer; padding: 10px 12px; border-radius: 4px; font: 400 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); white-space: nowrap; transition: color .15s, background .15s; }
+.tabs button:hover { color: var(--text); }
+.tabs button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.shots { display: grid; aspect-ratio: 1120 / 735; background: #000; }
+.shots img { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; transition: opacity .5s; }
+.shots img.on { opacity: 1; pointer-events: auto; }
+.frame video { display: block; width: 100%; height: auto; background: #000; }
+
+.stats { padding-top: 0; margin-top: clamp(48px, 6vw, 80px); border-block: 1px solid var(--line); }
+.stats .wrap { display: grid; grid-template-columns: repeat(4, 1fr); }
+.stat { padding: 28px 24px; border-left: 1px solid var(--line); display: grid; gap: 6px; }
+.stat:last-child { border-right: 1px solid var(--line); }
+.stat b { font-size: clamp(28px, 3.4vw, 44px); font-weight: 500; letter-spacing: -.03em; line-height: 1; }
+.stat span { color: var(--muted); font-size: 14px; }
+
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 20px; display: flex; flex-direction: column; gap: 8px; }
+.card p { color: var(--muted); font-size: 14px; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 20px; display: grid; gap: 16px; align-content: start; }
+.panel > p { color: var(--muted); font-size: 14px; }
+.panel a, .faq a, footer a.mono { color: var(--accent-text); text-decoration: underline; }
+.shot { border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: #000; }
+.feature { display: grid; grid-template-columns: 7fr 5fr; gap: 12px; align-items: start; }
+.feature.flip { grid-template-columns: 5fr 7fr; }
+.feature.flip > :first-child { order: 2; }
+.list { list-style: none; padding: 0; display: grid; gap: 12px; }
+.list li { padding-top: 12px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+.list li:first-child { border-top: 0; padding-top: 0; }
+.list li b { display: block; margin-bottom: 2px; color: var(--text); font-weight: 500; font-size: 15px; }
+.note { font-size: 13px; color: var(--muted); padding: 12px 14px; border: 1px solid var(--line-strong); border-left: 2px solid #f59e0b; border-radius: 4px; background: #f59e0b0d; }
+.note b { color: var(--text); font-weight: 500; }
+
+.start { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
+.start > div { display: grid; gap: 20px; justify-items: start; }
+.start .cta { justify-content: flex-start; }
+.steps { padding-left: 20px; display: grid; gap: 10px; color: var(--muted); font-size: 15px; }
+.steps b { color: var(--text); font-weight: 500; }
+.steps a { color: var(--accent-text); text-decoration: underline; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 24px; font: 400 13px/2 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+pre span { color: var(--accent-text); user-select: none; }
+
+.faq { max-width: 760px; margin-inline: auto; border-top: 1px solid var(--line); }
+.faq details { border-bottom: 1px solid var(--line); }
+.faq summary { cursor: pointer; padding: 16px 28px 16px 0; font-weight: 500; list-style: none; position: relative; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; position: absolute; right: 4px; top: 14px; color: var(--muted); font: 400 18px var(--mono); }
+.faq details[open] summary::after { content: "−"; }
+.faq p { color: var(--muted); font-size: 15px; padding-bottom: 18px; max-width: 64ch; }
+
+footer { margin-top: clamp(72px, 10vw, 136px); border-top: 1px solid var(--line); padding: 40px 0; }
+footer .wrap { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+footer span.mono { margin-right: auto; }
+footer a.mono { text-transform: none; }
+
+.js .reveal { opacity: 0; transform: translateY(16px); transition: opacity .7s, transform .7s; }
+.js .reveal.in { opacity: 1; transform: none; }
+
+@media (max-width: 900px) {
+  .grid { grid-template-columns: repeat(2, 1fr); }
+  .feature, .feature.flip, .start { grid-template-columns: 1fr; }
+  .feature.flip > :first-child { order: 0; }
+  .stats .wrap { grid-template-columns: repeat(2, 1fr); }
+  .stat:nth-child(2) { border-right: 1px solid var(--line); }
+  .stat:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .nav nav { display: none; }
+  .nav .btn { margin-left: auto; }
+}
+@media (max-width: 560px) {
+  .grid { grid-template-columns: 1fr; }
+  .frame-bar .url { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<script>document.documentElement.classList.add('js')</script>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="github" viewBox="0 0 16 16" fill="currentColor">
+    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+  </symbol>
+  <symbol id="download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+  </symbol>
+</svg>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="apple-touch-icon.png" width="26" height="26" alt="">Localhost Manager</a>
+    <nav>
+      <a href="#demo">Demo</a>
+      <a href="#services">Local services</a>
+      <a href="#ddev">DDEV</a>
+      <a href="#typo3">TYPO3</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#install">Install</a>
+    </nav>
+    <a class="btn" href="https://github.com/rupertgermann/localhost-manager"><svg><use href="#github"/></svg>GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap">
+      <span class="pill mono"><i></i>Free · Open source · Native macOS</span>
+      <h1>Everything on localhost, in one Mac app</h1>
+      <p class="lede">Localhost Manager shows your local development services and DDEV projects in one window. See what is using a port, start or stop a project, open its website, or jump to its folder in Finder.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/rupertgermann/localhost-manager/releases/latest"><svg><use href="#download"/></svg>Download for macOS</a>
+        <a class="btn" href="#demo">Watch the demo</a>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="glow"></div>
+      <div class="frame">
+        <div class="frame-bar">
+          <span class="mono url">Localhost Manager</span>
+          <div class="tabs" id="tabs">
+            <button aria-pressed="true">01 Local services</button>
+            <button aria-pressed="false">02 DDEV projects</button>
+          </div>
+        </div>
+        <div class="shots" id="shots">
+          <img class="on" src="screens/local-services.png" width="1120" height="735" alt="Local Node.js, Python and Docker services grouped by project, with ports, addresses and working directories">
+          <img src="screens/ddev-projects.png" width="1120" height="735" loading="lazy" alt="DDEV project list with the details of one project: folder, website, editor buttons and project actions">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="stats">
+    <div class="wrap">
+      <div class="stat"><b>macOS 14+</b><span>Apple Silicon and Intel</span></div>
+      <div class="stat"><b>Native</b><span>Written in Swift, no Electron</span></div>
+      <div class="stat"><b>0</b><span>Telemetry. Your data stays on your Mac</span></div>
+      <div class="stat"><b>MIT</b><span>Free and open source</span></div>
+    </div>
+  </section>
+
+  <section id="demo">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="mono">00 — Demo</span>
+        <h2>A tour of the DDEV view<br>in 32 seconds</h2>
+        <p class="lede">A screen recording of the app with DDEV projects: the project list, the details of one project and its actions.</p>
+      </div>
+      <div class="frame reveal" style="max-width: 720px; margin-inline: auto">
+        <video controls preload="none" poster="ddev-tour.jpg" width="1080" height="1080">
+          <source src="ddev-tour.mp4" type="video/mp4">
+          <a href="ddev-tour.mp4">Download the demo video</a>
+        </video>
+      </div>
+    </div>
+  </section>
+
+  <section id="services">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="mono">01 — Local services</span>
+        <h2>What is running<br>on which port?</h2>
+        <p class="lede">Node.js, Python, Docker and everything else that listens on a local port, in one list. Filter by category or search by name, port or working directory.</p>
+      </div>
+      <div class="grid reveal">
+        <div class="card"><h3>Start and stop native services</h3><p>Add a working directory and a start command, and the app starts and restarts the service for you. Jobs run under your macOS account and keep running when you quit the app.</p></div>
+        <div class="card"><h3>Docker containers</h3><p>See containers, published ports and logs, and start, stop or restart them. The app talks to your local Docker daemon through its Unix socket.</p></div>
+        <div class="card"><h3>Logs that clean up after themselves</h3><p>Each managed run keeps up to 5 MiB of stdout and stderr, plus the three previous runs of that service. You can also point a service at its own log file.</p></div>
+        <div class="card"><h3>One click to the browser or Finder</h3><p>Click an address to open it in your browser, or a working directory to open it in Finder. Save a full web address for a different scheme or path.</p></div>
+        <div class="card"><h3>Group services by project</h3><p>Add a project folder and services in that directory are grouped under it. Assign native services and containers by hand where needed.</p></div>
+        <div class="card"><h3>Hide what you don't need</h3><p>Hide services by name or host port from the eye menu. Rules only change what the app shows, and you can remove them in Settings.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ddev">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="mono">02 — DDEV</span>
+        <h2>Your DDEV projects,<br>without the terminal</h2>
+        <p class="lede">Turn on <b>Show DDEV instances</b> and click a project. The app runs the commands through your installed DDEV and refreshes the status afterwards. DDEV is optional, the local services view works without it.</p>
+      </div>
+      <div class="feature reveal">
+        <div class="shot"><img src="screens/ddev-projects.png" width="1120" height="735" loading="lazy" alt="DDEV project list and details with the project folder, website and editor buttons"></div>
+        <div class="panel">
+          <ul class="list">
+            <li><b>Project actions</b>Start, stop, restart or delete a project. Open it in VS Code or PhpStorm.</li>
+            <li><b>The tools you reach for</b>Mailpit, XHGui, logs, a web-container shell, Xdebug, database snapshots and add-on updates.</li>
+            <li><b>Configure Folder…</b>A form for creating or updating a DDEV project.</li>
+            <li><b>Global Actions</b>Apply to all DDEV projects at once, including those hidden by the filter.</li>
+          </ul>
+          <p>Listed among the macOS GUIs on <a href="https://ddev.com/blog/navigating-ddev-projects-filesystem/">ddev.com</a> and in <a href="https://github.com/ddev/awesome-ddev">awesome-ddev</a>.</p>
+        </div>
+      </div>
+      <div class="feature flip reveal" style="margin-top: 12px">
+        <div class="frame"><video controls preload="none" poster="snapshot-before-migration.jpg" width="1080" height="1080">
+          <source src="snapshot-before-migration.mp4" type="video/mp4">
+          <a href="snapshot-before-migration.mp4">Download the snapshot video</a>
+        </video></div>
+        <div class="panel">
+          <h3>A snapshot before anything risky</h3>
+          <p>Take a database snapshot before a migration with two clicks. Deleting a project asks for confirmation and takes a snapshot by default. Skipping it is a separate choice.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="typo3">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="mono">03 — TYPO3</span>
+        <h2>Pull a TYPO3 database<br>or uploads from Deployer</h2>
+        <p class="lede">Select a running TYPO3 project, choose <b>Pull from Deployer…</b>, pick a source from the project's <code>.hosts.yml</code> and review the transfer before it starts. Database imports take a local DDEV snapshot first.</p>
+      </div>
+      <div class="panel reveal" style="max-width: 760px; margin-inline: auto">
+        <ul class="list">
+          <li><b>Database and files</b>Imports the remote database, then mirrors uploads.</li>
+          <li><b>Database only</b>Replaces the local database, updates the schema and clears TYPO3 caches.</li>
+          <li><b>Files only</b>Mirrors the directories in DDEV's <code>upload_dirs</code>.</li>
+          <li><b>Download SQL dump</b>Saves a validated dump without importing it.</li>
+        </ul>
+        <p class="note"><b>Built on <a href="https://github.com/ErHaWeb/ddev-typo3-deployer-pull">TYPO3 Deployer Pull for DDEV</a> by <a href="https://github.com/ErHaWeb">Eric Harrer</a>.</b> Requirements and the safety checks the app adds are in the <a href="https://github.com/rupertgermann/localhost-manager#pull-a-typo3-database-or-uploads-from-deployer">README</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="mono">04 — Privacy</span>
+        <h2>Nothing leaves your Mac</h2>
+        <p class="lede">Localhost Manager collects no telemetry. Its service catalog and logs stay in <code>~/Library/Application Support/</code>. In DDEV mode, the DDEV CLI follows your own DDEV analytics setting. Saved commands and logs can contain credentials, so check them before you share them.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap start reveal">
+      <div>
+        <span class="mono">05 — Install</span>
+        <h2>Get it running</h2>
+        <ol class="steps">
+          <li>Download the ZIP from the <a href="https://github.com/rupertgermann/localhost-manager/releases/latest">latest release</a>.</li>
+          <li>Unzip it and move <b>Localhost Manager.app</b> to <b>Applications</b>.</li>
+          <li>Open it. The app has an ad hoc signature, so macOS may block the first launch. Check the ZIP against the SHA-256 file on the release page, then allow it in <b>System Settings → Privacy &amp; Security → Open Anyway</b>.</li>
+        </ol>
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/rupertgermann/localhost-manager/releases/latest"><svg><use href="#download"/></svg>Download for macOS</a>
+          <a class="btn" href="https://github.com/rupertgermann/localhost-manager"><svg><use href="#github"/></svg>Source on GitHub</a>
+        </div>
+      </div>
+      <div>
+        <span class="mono">Or build from source · Swift 6</span>
+        <pre><span>$ </span>swift test
+<span>$ </span>./build-app.sh
+<span>$ </span>open "build/Localhost Manager.app"</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="mono">Localhost Manager · MIT · by Rupert Germann</span>
+    <a class="mono" href="https://patreon.com/rupertgermann">Patreon</a>
+    <a class="mono" href="https://buymeacoffee.com/rupertgermann">Buy Me a Coffee</a>
+    <a class="mono" href="https://github.com/rupertgermann/localhost-manager">GitHub</a>
+  </div>
+</footer>
+
+<script>
+// Screenshot tabs in the hero frame.
+const tabs = [...document.querySelectorAll('#tabs button')];
+const shots = [...document.querySelectorAll('#shots img')];
+tabs.forEach((tab, i) => tab.addEventListener('click', () => {
+  tabs.forEach((t, j) => t.setAttribute('aria-pressed', i === j));
+  shots.forEach((s, j) => s.classList.toggle('on', i === j));
+}));
+// Fade sections in as they scroll into view.
+const io = new IntersectionObserver(entries => entries.forEach(e => {
+  if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+}), { rootMargin: '0px 0px -10% 0px' });
+document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>
