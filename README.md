@@ -2,6 +2,8 @@
 
 Localhost Manager is a native macOS app for managing local development services and DDEV projects. See what's using a port, start or stop a project, open its website, or jump to its folder in Finder.
 
+**[Project website](https://rupertgermann.github.io/localhost-manager/)**: demo videos, screenshots and every feature on one page.
+
 ![Localhost Manager showing local Node.js, Python, and Docker services grouped by project](docs/images/localhost-manager.png)
 
 ## Install
